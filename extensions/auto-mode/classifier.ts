@@ -16,7 +16,8 @@ import {
   CLASSIFIER_SYSTEM_PROMPT,
   DEFAULT_FAST_CLASSIFIER_MAX_TOKENS,
 } from "./constants.ts";
-import { formatModelSpec, parseModelSpec } from "./model.ts";
+import { formatModelSpec, jevModelId, parseModelSpec } from "./model.ts";
+import { classifyWithJev } from "./jev.ts";
 import { buildClassifierTranscript } from "./transcript.ts";
 import type {
   ClassificationDecision,
@@ -893,13 +894,6 @@ export const defaultClassifyAction: ClassifyAction = async (
   action,
   loadedContext,
 ): Promise<ClassifyResult> => {
-  const run: NonNullable<ClassifyResult["classifier"]> = { failures: [] };
-  let result: ClassifyResult = {
-    decision: "block", tier: "none",
-    reason: "No classifier model/API key available; auto mode fails closed.",
-    reasoning: classifierReasoningForConfig(config.classifierReasoningLevel),
-  };
-  let io: ClassifyResult["io"];
   const systemPrompt = buildClassifierPrompt(config);
   const transcript = buildClassifierTranscript(ctx, {
     maxUserTokens: config.maxUserTranscriptTokens,
@@ -910,6 +904,21 @@ export const defaultClassifyAction: ClassifyAction = async (
   }\n</loaded-project-instructions>\n\n<classifier-transcript>\n${
     transcript || "(none)"
   }\n</classifier-transcript>`;
+  if (jevModelId(config.classifierModel)) {
+    return classifyWithJev(config, action, contextText, systemPrompt, ctx.signal);
+  }
+  const resolution = await resolveClassifier(ctx, config);
+  if (!resolution.classifier || !resolution.completionPlan) {
+    return {
+      decision: "block",
+      tier: "none",
+      reason: "No classifier model/API key available; auto mode fails closed.",
+      reasoning: resolution.reasoning,
+    };
+  }
+  const classifier = resolution.classifier;
+  const completionPlan = resolution.completionPlan;
+
   const contextMessage: UserMessage = {
     role: "user",
     content: [{ type: "text", text: contextText }],
