@@ -1,348 +1,302 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
-  buildEffectiveConfigFromSources,
-  createPiAutomode,
-  defaultClassifyAction,
-  restoreState,
-  statusText,
-  validateSettingsFile,
+	ClassifierCooldowns,
+	DEFAULT_RATE_LIMIT_COOLDOWN_MS,
+	MAX_CLASSIFIER_CANDIDATES,
+	MAX_COOLDOWN_MS,
+	TRANSIENT_RETRY_DELAY_MS,
+	classifyWithFallback,
+	type ClassifierFailure,
+	type ClassifierIoAttempt,
+	type ClassifyResult,
 } from "../extensions/auto-mode.ts";
-import { baseConfig, baseState, createFakeCtx, createFakePi } from "./test-helpers.ts";
 
-function response(text: string, stopReason = "stop"): AssistantMessage {
-  return {
-    role: "assistant", content: [{ type: "text", text }], api: "test", provider: "test", model: "test",
-    usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-    stopReason, timestamp: Date.now(),
-  } as AssistantMessage;
+type Candidate = { provider: string; id: string };
+
+const A1: Candidate = { provider: "anthropic", id: "haiku" };
+const A2: Candidate = { provider: "anthropic", id: "sonnet" };
+const B1: Candidate = { provider: "github-copilot", id: "haiku" };
+const C1: Candidate = { provider: "openrouter", id: "flash" };
+
+const ALLOW: ClassifyResult = { decision: "allow", tier: "none", reason: "ok" };
+const POLICY_BLOCK: ClassifyResult = { decision: "block", tier: "soft_deny", reason: "no" };
+
+function failing(failure: ClassifierFailure): ClassifyResult {
+	return { decision: "block", tier: "none", reason: failure.message, failure };
 }
 
-function decision(outcome: "allow" | "block"): AssistantMessage {
-  return {
-    ...response("", "toolUse"),
-    content: [{ type: "toolCall", id: "decision", name: "classifier_decision", arguments: { decision: outcome, tier: "none", reason: "policy decision" } }],
-  };
+const RATE_LIMITED = (retryAfterMs?: number): ClassifyResult =>
+	failing({ kind: "rate_limit", message: "429", ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
+const TIMED_OUT = failing({ kind: "timeout", message: "timed out" });
+const SERVER_ERROR = failing({ kind: "server", message: "503" });
+const BAD_FORMAT = failing({ kind: "format", message: "garbage" });
+
+/** A manual clock plus a scripted `run`: each candidate pops its next result. */
+function harness(script: Record<string, ClassifyResult[]>, runMs = 0) {
+	let clock = 1_000_000;
+	const calls: string[] = [];
+	const sleeps: number[] = [];
+	const cooldowns = new ClassifierCooldowns(() => clock);
+	return {
+		calls,
+		sleeps,
+		cooldowns,
+		advance(ms: number) {
+			clock += ms;
+		},
+		options: {
+			cooldowns,
+			budgetMs: 60_000,
+			now: () => clock,
+			random: () => 0.5,
+			sleep: async (ms: number) => {
+				sleeps.push(ms);
+				clock += ms;
+			},
+		},
+		async run(candidate: Candidate): Promise<ClassifyResult> {
+			const key = `${candidate.provider}/${candidate.id}`;
+			calls.push(key);
+			clock += runMs;
+			const next = script[key]?.shift();
+			if (!next) {
+				throw new Error(`unscripted call for ${key}`);
+			}
+			return next;
+		},
+	};
 }
 
-function setup(options: {
-  missing?: string[];
-  noAuth?: string[];
-  auth?: (id: string) => Promise<void>;
-  complete?: (id: string, stage: string, options: any) => Promise<AssistantMessage>;
-  signal?: AbortSignal;
-  fallbacks?: string[];
-  timeout?: number;
-} = {}) {
-  const calls: Array<{ id: string; stage: string; options: any }> = [];
-  const lookups: string[] = [];
-  const model = (id: string) => ({ provider: "test", id, api: "test", reasoning: false, contextWindow: 128_000, maxTokens: 32_000 });
-  const ctx = createFakeCtx([], {
-    model: model("primary"), signal: options.signal,
-    modelRegistry: {
-      find(_provider: string, id: string) {
-        lookups.push(id);
-        return options.missing?.includes(id) ? undefined : model(id);
-      },
-      async getApiKeyAndHeaders(m: any) {
-        await options.auth?.(m.id);
-        return options.noAuth?.includes(m.id) ? { ok: false } : { ok: true, apiKey: "test-key" };
-      },
-      async complete(m: any, prompt: any, requestOptions: any) {
-        const stage = prompt.tools ? "detailed" : "fast";
-        calls.push({ id: m.id, stage, options: requestOptions });
-        return options.complete ? options.complete(m.id, stage, requestOptions) : response("0");
-      },
-    },
-  });
-  const config = baseConfig({ classifierModel: "test/primary", classifierFallbackModels: options.fallbacks ?? ["test/backup", "test/last"], classifierTimeoutMs: options.timeout ?? 1000 });
-  const run = () => defaultClassifyAction(ctx as never, config, '{"toolName":"noop","input":{}}', "");
-  return { ctx, config, run, calls, lookups };
-}
-
-test("fallback configuration defaults, replaces by precedence, and ignores shared project settings", () => {
-  assert.deepEqual(buildEffectiveConfigFromSources().classifierFallbackModels, []);
-  const sources = {
-    globalSettings: [{ autoMode: { classifierFallbackModels: ["test/global"] } }],
-    projectLocalSettings: [{ autoMode: { classifierFallbackModels: ["test/local"] } }],
-    projectSharedSettings: [{ autoMode: { classifierFallbackModels: ["test/shared"] } }],
-  };
-  assert.deepEqual(buildEffectiveConfigFromSources(sources).classifierFallbackModels, ["test/local"]);
-  assert.deepEqual(buildEffectiveConfigFromSources({ ...sources, inlineSettings: [{ autoMode: { classifierFallbackModels: [] } }] }).classifierFallbackModels, []);
-  assert.deepEqual(validateSettingsFile({ autoMode: { classifierFallbackModels: ["test/a", "test/b"] } }, "test"), []);
-  for (const value of [null, "test/model", ["invalid"], ["test/valid", 42], ["$defaults"]]) {
-    assert.match(validateSettingsFile({ autoMode: { classifierFallbackModels: value } } as any, "test").join("\n"), /classifierFallbackModels must be an array of provider\/model strings/);
-    assert.deepEqual(buildEffectiveConfigFromSources({ globalSettings: sources.globalSettings, inlineSettings: [{ autoMode: { classifierFallbackModels: value } } as any] }).classifierFallbackModels, ["test/global"]);
-  }
+test("a decision from the first candidate ends the walk", async () => {
+	const h = harness({ "anthropic/haiku": [ALLOW] });
+	const result = await classifyWithFallback([A1, B1], (c) => h.run(c), h.options);
+	assert.equal(result.decision, "allow");
+	assert.equal(result.failure, undefined);
+	assert.deepEqual(h.calls, ["anthropic/haiku"]);
 });
 
-for (const unavailable of ["missing", "credentials", "auth throws", "request throws", "provider error", "provider abort", "timeout"]) {
-  test(`fallback advances on ${unavailable} and keeps per-request timeout`, async () => {
-    const h = setup({
-      missing: unavailable === "missing" ? ["primary"] : [],
-      noAuth: unavailable === "credentials" ? ["primary"] : [],
-      auth: async (id) => { if (id === "primary" && unavailable === "auth throws") throw new Error("auth unavailable"); },
-      timeout: 10,
-      complete: async (id) => {
-        if (id !== "primary") return response("0");
-        if (unavailable === "request throws") throw new Error("network unavailable");
-        if (unavailable === "provider error") return { ...response("0", "error"), errorMessage: "provider unavailable" };
-        if (unavailable === "provider abort") return response("0", "aborted");
-        if (unavailable === "timeout") return new Promise(() => {});
-        throw new Error("primary request must not run");
-      },
-    });
-    const result = await h.run();
-    assert.equal(result.decision, "allow");
-    assert.equal(result.classifier?.model, "test/backup");
-    assert.equal(result.classifier?.failures.length, 1);
-    assert.equal(result.classifier?.failures[0]?.model, "test/primary");
-    assert.equal(h.calls.at(-1)?.id, "backup");
-    assert.ok(h.calls.every((c) => c.options.timeoutMs === 10));
-    assert.equal(h.calls.filter((c) => c.id === "primary").length, ["missing", "credentials", "auth throws"].includes(unavailable) ? 0 : 1);
-  });
-}
-
-test("fallback follows order, restarts from fast stage, and starts primary again for each action", async () => {
-  const h = setup({ complete: async (id, stage) => {
-    if (stage === "fast") return response("1");
-    if (id !== "last") throw new Error(`${id} offline`);
-    return decision("allow");
-  } });
-  for (let i = 0; i < 2; i++) {
-    const result = await h.run();
-    assert.equal(result.decision, "allow");
-    assert.equal(result.classifier?.model, "test/last");
-    assert.deepEqual(result.classifier?.failures.map((f) => f.model), ["test/primary", "test/backup"]);
-    assert.deepEqual(result.io?.attempts.map((a) => a.model), ["test/primary", "test/primary", "test/backup", "test/backup", "test/last", "test/last"]);
-  }
-  assert.deepEqual(h.calls.map((c) => `${c.id}/${c.stage}`), Array(2).fill(["primary/fast", "primary/detailed", "backup/fast", "backup/detailed", "last/fast", "last/detailed"]).flat());
+test("a policy block is a decision, not a failure, and does not fall through", async () => {
+	const h = harness({ "anthropic/haiku": [POLICY_BLOCK], "github-copilot/haiku": [ALLOW] });
+	const result = await classifyWithFallback([A1, B1], (c) => h.run(c), h.options);
+	assert.equal(result.decision, "block");
+	assert.equal(result.failure, undefined);
+	assert.deepEqual(h.calls, ["anthropic/haiku"]);
 });
 
-for (const outcome of ["allow", "block"] as const) {
-  test(`valid ${outcome} decision never triggers fallback`, async () => {
-    const h = setup({ complete: async (_id, stage) => stage === "fast" ? response("1") : decision(outcome) });
-    assert.equal((await h.run()).decision, outcome);
-    assert.deepEqual(h.lookups, ["primary"]);
-  });
-}
+test("a 429 moves to the next candidate and puts the provider on cooldown", async () => {
+	const h = harness({ "anthropic/haiku": [RATE_LIMITED(5 * 60_000)], "github-copilot/haiku": [ALLOW, ALLOW] });
+	const first = await classifyWithFallback([A1, B1], (c) => h.run(c), h.options);
+	assert.equal(first.decision, "allow");
+	assert.deepEqual(h.calls, ["anthropic/haiku", "github-copilot/haiku"]);
 
-for (const invalid of ["fast", "detailed", "truncated fast", "truncated detailed"]) {
-  test(`${invalid} output fails closed without fallback`, async () => {
-    const fast = invalid.endsWith("fast");
-    const h = setup({ complete: async (_id, stage) => stage === "fast" && !fast ? response("1") : response("invalid", invalid.startsWith("truncated") ? "length" : "stop") });
-    const result = await h.run();
-    assert.equal(result.decision, "block");
-    assert.deepEqual(result.classifier?.failures, []);
-    assert.deepEqual(h.lookups, ["primary"]);
-    assert.equal(h.calls.length, fast ? 1 : 3);
-  });
-}
-
-test("all unavailable models preserve the last fail-closed reason", async () => {
-  const h = setup({ complete: async (id) => { throw new Error(`${id} offline`); } });
-  const result = await h.run();
-  assert.equal(result.decision, "block");
-  assert.equal(result.reason, "Fast classifier failed; auto mode fails closed: last offline");
-  assert.equal(result.classifier?.failures.length, 3);
-  assert.equal(result.io?.attempts.length, 3);
+	// The next decision skips the throttled provider without a request.
+	const second = await classifyWithFallback([A1, B1], (c) => h.run(c), h.options);
+	assert.equal(second.decision, "allow");
+	assert.deepEqual(h.calls, ["anthropic/haiku", "github-copilot/haiku", "github-copilot/haiku"]);
 });
 
-test("all missing models report no used model and preserve the setup block reason", async () => {
-  const h = setup({ missing: ["primary", "backup", "last"] });
-  const result = await h.run();
-  assert.equal(result.reason, "No classifier model/API key available; auto mode fails closed.");
-  assert.equal(result.classifier?.model, undefined);
-  assert.equal(result.classifier?.failures.length, 3);
-  assert.equal(h.calls.length, 0);
+test("the cooldown ends after the provider's retry-after, then the provider is probed again", async () => {
+	const h = harness({ "anthropic/haiku": [RATE_LIMITED(5 * 60_000), ALLOW], "github-copilot/haiku": [ALLOW] });
+	await classifyWithFallback([A1, B1], (c) => h.run(c), h.options);
+	h.advance(5 * 60_000 - 1);
+	assert.ok(h.cooldowns.active(A1));
+	h.advance(1);
+	assert.equal(h.cooldowns.active(A1), undefined);
+	const result = await classifyWithFallback([A1, B1], (c) => h.run(c), h.options);
+	assert.equal(result.decision, "allow");
+	assert.deepEqual(h.calls, ["anthropic/haiku", "github-copilot/haiku", "anthropic/haiku"]);
 });
 
-test("absent fallback list preserves single-model failure behavior", async () => {
-  const h = setup({ fallbacks: [], complete: async () => { throw new Error("offline"); } });
-  assert.equal((await h.run()).reason, "Fast classifier failed; auto mode fails closed: offline");
-  assert.equal(h.calls.length, 1);
+test("a rate limit without a hint uses the default cooldown; a huge hint is capped", () => {
+	let clock = 0;
+	const cooldowns = new ClassifierCooldowns(() => clock);
+	cooldowns.trip(A1, { kind: "rate_limit", message: "429" });
+	clock = DEFAULT_RATE_LIMIT_COOLDOWN_MS - 1;
+	assert.ok(cooldowns.active(A1));
+	clock = DEFAULT_RATE_LIMIT_COOLDOWN_MS;
+	assert.equal(cooldowns.active(A1), undefined);
+
+	clock = 0;
+	cooldowns.trip(B1, { kind: "rate_limit", message: "429", retryAfterMs: 50 * 3_600_000 });
+	clock = MAX_COOLDOWN_MS - 1;
+	assert.ok(cooldowns.active(B1));
+	assert.equal(cooldowns.active(B1)?.retryInMs, 50 * 3_600_000 - clock);
+	clock = MAX_COOLDOWN_MS;
+	assert.equal(cooldowns.active(B1), undefined);
 });
 
-for (const when of ["before", "auth", "fast", "between stages", "detailed retry"]) {
-  test(`parent cancellation ${when} stops classification without fallback`, async () => {
-    const controller = new AbortController();
-    if (when === "before") controller.abort();
-    const h = setup({
-      signal: controller.signal,
-      auth: async () => { if (when === "auth") controller.abort(); },
-      complete: async (_id, stage) => {
-        if (when === "fast") { controller.abort(); return new Promise(() => {}); }
-        if (when === "between stages" || stage === "detailed") controller.abort();
-        return stage === "fast" ? response("1") : response("invalid");
-      },
-    });
-    const result = await h.run();
-    assert.equal(result.decision, "block");
-    assert.ok(h.lookups.length <= 1);
-    assert.equal(h.calls.length, ["before", "auth"].includes(when) ? 0 : when === "detailed retry" ? 2 : 1);
-  });
-}
-
-test("fallback works with the session model as primary when classifierModel is absent", async () => {
-  const h = setup({ complete: async (id) => { if (id === "primary") throw new Error("offline"); return response("0"); } });
-  delete h.config.classifierModel;
-  assert.equal((await h.run()).classifier?.model, "test/backup");
-  assert.deepEqual(h.lookups, ["backup"]);
+test("only rate limits trip the circuit breaker", () => {
+	const cooldowns = new ClassifierCooldowns(() => 0);
+	for (const kind of ["timeout", "server", "auth", "format", "aborted"] as const) {
+		cooldowns.trip(A1, { kind, message: kind });
+		assert.equal(cooldowns.active(A1), undefined, kind);
+	}
+	cooldowns.trip(A1, { kind: "rate_limit", message: "429" });
+	assert.ok(cooldowns.active(A1));
+	cooldowns.clear();
+	assert.equal(cooldowns.active(A1), undefined);
 });
 
-test("hook persists fallback diagnostics and logs actual models without classifier I/O logging", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "automode-fallback-"));
-  try {
-    const h = setup({ complete: async (id) => { if (id === "primary") throw new Error("private provider failure"); return response("0"); } });
-    h.config.log = { enabled: true, classifierIo: false };
-    const fake = createFakePi();
-    const ctx = createFakeCtx(fake.entries, { modelRegistry: h.ctx.modelRegistry, sessionFile: join(dir, "session.jsonl") });
-    createPiAutomode({ loadConfig: () => h.config })(fake.pi);
-    await fake.emit("session_start", { type: "session_start" }, ctx);
-    assert.equal(await fake.emit("tool_call", { toolName: "noop", input: {} }, ctx), undefined);
-    const state = restoreState(ctx as never);
-    assert.equal(state.lastClassifier?.model, "test/backup");
-    const text = statusText(h.config, state);
-    assert.match(text, /classifier: test\/primary/);
-    assert.match(text, /classifier fallbacks: test\/backup → test\/last/);
-    assert.match(text, /last classifier model: test\/backup/);
-    assert.match(text, /private provider failure/);
-    const log = readFileSync(join(dir, "session-pi-automode.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    const entry = log.find((line) => line.type === "decision");
-    assert.equal(entry.classifierModel, "test/primary");
-    assert.equal(entry.classifier.model, "test/backup");
-    assert.match(entry.classifier.failures[0].reason, /private provider failure/);
-    assert.equal(log.filter((line) => line.type === "message").length, 1);
-    const inspected = await fake.tools.get("automode_inspect")!.execute("inspect", { action: "status" }, undefined, undefined, ctx);
-    assert.match(JSON.stringify(inspected), /test\/backup/);
-    assert.doesNotMatch(JSON.stringify(inspected), /private provider failure/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+test("a cooldown covers every model of the provider", async () => {
+	const h = harness({ "anthropic/haiku": [RATE_LIMITED(60_000)], "openrouter/flash": [ALLOW] });
+	const result = await classifyWithFallback([A1, A2, C1], (c) => h.run(c), h.options);
+	assert.equal(result.decision, "allow");
+	// anthropic/sonnet shares the account, so it is neither tried nor preferred.
+	assert.deepEqual(h.calls, ["anthropic/haiku", "openrouter/flash"]);
 });
 
-test("status and old session state have no previous classifier run", () => {
-  assert.match(statusText(baseConfig(), baseState()), /last classifier model: none/);
-  assert.equal(restoreState(createFakeCtx() as never).lastClassifier, undefined);
+test("after a provider failure the walk prefers a different provider over the same one", async () => {
+	for (const failure of [TIMED_OUT, SERVER_ERROR]) {
+		const h = harness({ "anthropic/haiku": [failure, failure], "github-copilot/haiku": [ALLOW] });
+		const result = await classifyWithFallback([A1, A2, B1], (c) => h.run(c), h.options);
+		assert.equal(result.decision, "allow");
+		assert.deepEqual(h.calls, ["anthropic/haiku", "anthropic/haiku", "github-copilot/haiku"]);
+	}
 });
 
-for (const unavailable of ["error", "aborted", "timeout"]) {
-  test(`detailed-stage ${unavailable} restarts the fallback at fast stage`, async () => {
-    const h = setup({ timeout: 10, complete: async (id, stage) => {
-      if (id !== "primary") return response("0");
-      if (stage === "fast") return response("1");
-      return unavailable === "timeout" ? new Promise(() => {}) : response("", unavailable);
-    } });
-    assert.equal((await h.run()).decision, "allow");
-    assert.deepEqual(h.calls.map((c) => `${c.id}/${c.stage}`), ["primary/fast", "primary/detailed", "backup/fast"]);
-    assert.ok(h.calls.every((c) => c.options.timeoutMs === 10));
-  });
-}
-
-test("invalid fallback output stops the chain before later models", async () => {
-  const h = setup({ complete: async (id) => {
-    if (id === "primary") throw new Error("offline");
-    return response("not a decision");
-  } });
-  const result = await h.run();
-  assert.equal(result.decision, "block");
-  assert.equal(result.classifier?.failures.length, 1);
-  assert.deepEqual(h.lookups, ["primary", "backup"]);
+test("an invalid response from one model falls back to the next, even on the same provider", async () => {
+	const h = harness({ "anthropic/haiku": [BAD_FORMAT], "anthropic/sonnet": [ALLOW] });
+	const result = await classifyWithFallback([A1, A2, B1], (c) => h.run(c), h.options);
+	assert.equal(result.decision, "allow");
+	assert.deepEqual(h.calls, ["anthropic/haiku", "anthropic/sonnet"]);
+	assert.deepEqual(h.sleeps, []);
 });
 
-test("local context-limit failure does not trigger fallback or report a used model", async () => {
-  const h = setup();
-  const result = await defaultClassifyAction(h.ctx as never, h.config, "x".repeat(600_000), "");
-  assert.equal(result.decision, "block");
-  assert.match(result.reason, /cannot fit/);
-  assert.deepEqual(h.lookups, ["primary"]);
-  assert.equal(result.classifier?.model, undefined);
-  assert.equal(h.calls.length, 0);
+test("a timeout or server error is retried once after a jittered pause", async () => {
+	for (const failure of [TIMED_OUT, SERVER_ERROR]) {
+		const h = harness({ "anthropic/haiku": [failure, ALLOW] });
+		const result = await classifyWithFallback([A1, B1], (c) => h.run(c), h.options);
+		assert.equal(result.decision, "allow");
+		assert.deepEqual(h.calls, ["anthropic/haiku", "anthropic/haiku"]);
+		const { min, max } = TRANSIENT_RETRY_DELAY_MS;
+		assert.deepEqual(h.sleeps, [min + 0.5 * (max - min)]);
+	}
 });
 
-test("later model resolution failures retain usage attempts from earlier models", async () => {
-  const h = setup({ missing: ["backup", "last"], complete: async () => response("", "error") });
-  const result = await h.run();
-  assert.equal(result.decision, "block");
-  assert.equal(result.classifier?.model, "test/primary");
-  assert.deepEqual(result.classifier?.failures.map((f) => f.kind), ["request", "resolution", "resolution"]);
-  assert.equal(result.io?.attempts.length, 1);
+test("the jitter spans the configured range", async () => {
+	for (const [random, expected] of [[0, TRANSIENT_RETRY_DELAY_MS.min], [0.999, TRANSIENT_RETRY_DELAY_MS.max]] as const) {
+		const h = harness({ "anthropic/haiku": [TIMED_OUT, ALLOW] });
+		await classifyWithFallback([A1], (c) => h.run(c), { ...h.options, random: () => random });
+		assert.ok(Math.abs((h.sleeps[0] ?? 0) - expected) < 1, `${random}`);
+	}
 });
 
-test("classifier I/O logs retain failed and successful model attempts and usage", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "automode-fallback-io-"));
-  try {
-    const h = setup({ complete: async (id) => id === "primary" ? response("", "error") : response("0") });
-    h.config.log = { enabled: true, classifierIo: true };
-    const fake = createFakePi();
-    const ctx = createFakeCtx(fake.entries, { modelRegistry: h.ctx.modelRegistry, sessionFile: join(dir, "session.jsonl") });
-    createPiAutomode({ loadConfig: () => h.config })(fake.pi);
-    await fake.emit("session_start", { type: "session_start" }, ctx);
-    await fake.emit("tool_call", { toolName: "noop", input: {} }, ctx);
-    const log = readFileSync(join(dir, "session-pi-automode.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    assert.equal(log.filter((line) => line.type === "message").length, 2);
-    const entry = log.find((line) => line.type === "classifier");
-    assert.equal(entry.model, "test/backup");
-    assert.deepEqual(entry.attempts.map((a: any) => a.model), ["test/primary", "test/backup"]);
-    assert.equal(entry.parsed.decision, "allow");
-    assert.equal(entry.decisionId, log.at(-1).decisionId);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+test("the retry happens once per candidate", async () => {
+	const h = harness({ "anthropic/haiku": [TIMED_OUT, TIMED_OUT, TIMED_OUT], "github-copilot/haiku": [SERVER_ERROR, SERVER_ERROR] });
+	const result = await classifyWithFallback([A1, B1], (c) => h.run(c), h.options);
+	assert.equal(result.failure?.kind, "server");
+	assert.deepEqual(h.calls, ["anthropic/haiku", "anthropic/haiku", "github-copilot/haiku", "github-copilot/haiku"]);
 });
 
-test("deterministic hook decisions do not start fallback classification or erase last run", async () => {
-  const h = setup({ complete: async (id) => { if (id === "primary") throw new Error("offline"); return response("0"); } });
-  const fake = createFakePi();
-  const ctx = createFakeCtx(fake.entries, { modelRegistry: h.ctx.modelRegistry });
-  createPiAutomode({ loadConfig: () => h.config })(fake.pi);
-  await fake.emit("session_start", { type: "session_start" }, ctx);
-  await fake.emit("tool_call", { toolName: "noop", input: {} }, ctx);
-  const calls = h.calls.length;
-  await fake.emit("tool_call", { toolName: "read", input: { path: "safe.txt" } }, ctx);
-  assert.equal(h.calls.length, calls);
-  assert.equal(restoreState(ctx as never).lastClassifier?.model, "test/backup");
+test("rate limits, credential failures, and invalid output are not retried on the same candidate", async () => {
+	for (const failure of [RATE_LIMITED(), failing({ kind: "auth", message: "401" }), BAD_FORMAT]) {
+		const h = harness({ "anthropic/haiku": [failure], "github-copilot/haiku": [ALLOW] });
+		await classifyWithFallback([A1, B1], (c) => h.run(c), h.options);
+		assert.deepEqual(h.calls, ["anthropic/haiku", "github-copilot/haiku"]);
+		assert.deepEqual(h.sleeps, []);
+	}
 });
 
-for (const settleLate of ["resolve", "reject"]) {
-  test(`cancellation releases pending fallback authentication before late ${settleLate}`, async () => {
-    const controller = new AbortController();
-    const authStarted = Promise.withResolvers<void>();
-    const auth = Promise.withResolvers<void>();
-    const h = setup({
-      signal: controller.signal,
-      auth: async (id) => {
-        if (id === "backup") {
-          authStarted.resolve();
-          await auth.promise;
-        }
-      },
-      complete: async () => { throw new Error("primary offline"); },
-    });
-    const pending = h.run();
-    await authStarted.promise;
-    controller.abort(new Error("user cancelled"));
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const result = await Promise.race([
-        pending,
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => reject(new Error("Cancellation did not release pending authentication")), 100);
-        }),
-      ]);
-      assert.equal(result.decision, "block");
-      assert.match(result.reason, /cancelled/);
-      assert.deepEqual(h.lookups, ["primary", "backup"]);
-      assert.deepEqual(h.calls.map((call) => call.id), ["primary"]);
-    } finally {
-      clearTimeout(timer);
-      if (settleLate === "resolve") auth.resolve();
-      else auth.reject(new Error("late auth failure"));
-      await pending;
-    }
-    // Allow late auth settlement to run; it must not resume classification.
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(h.calls.map((call) => call.id), ["primary"]);
-    assert.deepEqual(h.lookups, ["primary", "backup"]);
-  });
-}
+test("cancellation ends the walk and is reported as cancelled", async () => {
+	const h = harness({ "anthropic/haiku": [failing({ kind: "aborted", message: "aborted" })], "github-copilot/haiku": [ALLOW] });
+	const result = await classifyWithFallback([A1, B1], (c) => h.run(c), h.options);
+	assert.equal(result.decision, "block");
+	assert.equal(result.reason, "classifier unavailable (cancelled)");
+	assert.equal(result.failure?.kind, "aborted");
+	assert.deepEqual(h.calls, ["anthropic/haiku"]);
+
+	const controller = new AbortController();
+	controller.abort();
+	const skipped = harness({});
+	const early = await classifyWithFallback([A1], (c) => skipped.run(c), { ...skipped.options, signal: controller.signal });
+	assert.equal(early.failure?.kind, "aborted");
+	assert.deepEqual(skipped.calls, []);
+});
+
+test("when every candidate fails the block says the classifier is unavailable, with the earliest retry", async () => {
+	const h = harness({ "anthropic/haiku": [RATE_LIMITED(53 * 60_000)], "github-copilot/haiku": [RATE_LIMITED(90 * 60_000)] });
+	const result = await classifyWithFallback([A1, B1], (c) => h.run(c), h.options);
+	assert.equal(result.decision, "block");
+	assert.equal(result.tier, "none");
+	assert.equal(result.reason, "classifier unavailable (rate limited, retry in 53m)");
+	assert.equal(result.failure?.kind, "rate_limit");
+	assert.equal(result.failure?.retryAfterMs, 53 * 60_000);
+});
+
+test("repeated decisions during an outage fail fast without a request and keep counting down", async () => {
+	const h = harness({ "anthropic/haiku": [RATE_LIMITED(53 * 60_000)] });
+	const first = await classifyWithFallback([A1], (c) => h.run(c), h.options);
+	assert.equal(first.reason, "classifier unavailable (rate limited, retry in 53m)");
+	h.advance(3 * 60_000);
+	const second = await classifyWithFallback([A1, A2], (c) => h.run(c), h.options);
+	assert.equal(second.reason, "classifier unavailable (rate limited, retry in 50m)");
+	assert.deepEqual(h.calls, ["anthropic/haiku"]);
+});
+
+test("no retry time is shown when a failure has no known recovery time", async () => {
+	const h = harness({ "anthropic/haiku": [RATE_LIMITED(53 * 60_000)], "github-copilot/haiku": [TIMED_OUT, TIMED_OUT] });
+	const result = await classifyWithFallback([A1, B1], (c) => h.run(c), h.options);
+	assert.equal(result.reason, "classifier unavailable (rate limited, timed out)");
+});
+
+test("an exception from a candidate becomes a typed failure and the walk continues", async () => {
+	const result = await classifyWithFallback(
+		[A1, B1],
+		async (candidate) => {
+			if (candidate === A1) {
+				throw new Error("503 Service Unavailable");
+			}
+			return ALLOW;
+		},
+		{ ...harness({}).options },
+	);
+	assert.equal(result.decision, "allow");
+});
+
+test("at most MAX_CLASSIFIER_CANDIDATES distinct candidates are tried", async () => {
+	const chain = Array.from({ length: 7 }, (_, index): Candidate => ({ provider: `p${index}`, id: "m" }));
+	const script = Object.fromEntries(chain.map((c) => [`${c.provider}/${c.id}`, [BAD_FORMAT]]));
+	const h = harness(script);
+	const result = await classifyWithFallback(chain, (c) => h.run(c), h.options);
+	assert.equal(h.calls.length, MAX_CLASSIFIER_CANDIDATES);
+	assert.equal(result.failure?.kind, "format");
+});
+
+test("no new attempt starts after the decision budget is used", async () => {
+	const h = harness(
+		{ "anthropic/haiku": [TIMED_OUT, TIMED_OUT], "github-copilot/haiku": [TIMED_OUT, TIMED_OUT], "openrouter/flash": [ALLOW] },
+		10_000,
+	);
+	const result = await classifyWithFallback([A1, B1, C1], (c) => h.run(c), { ...h.options, budgetMs: 25_000 });
+	// A1 (10s), its retry (20s), B1 (30s): the budget is spent, so there is no retry and no C1.
+	assert.deepEqual(h.calls, ["anthropic/haiku", "anthropic/haiku", "github-copilot/haiku"]);
+	assert.equal(result.decision, "block");
+	assert.equal(result.failure?.kind, "timeout");
+});
+
+test("attempts from every candidate are merged, stamped with the model, and typed when failed", async () => {
+	const attempt = (error?: string): ClassifierIoAttempt => ({ stage: "fast", attempt: 1, durationMs: 5, ...(error === undefined ? {} : { error }) });
+	const io = (attempts: ClassifierIoAttempt[], model: string): NonNullable<ClassifyResult["io"]> => ({
+		model,
+		reasoning: { mode: "server-default" },
+		prompt: { system: "", context: "", action: "", fastInstruction: "", detailedInstruction: "" },
+		attempts,
+		durationMs: 5,
+	});
+	const results: Record<string, ClassifyResult> = {
+		"anthropic/haiku": { ...RATE_LIMITED(1000), io: io([attempt("429")], "anthropic/haiku") },
+		"github-copilot/haiku": { ...ALLOW, io: io([attempt()], "github-copilot/haiku") },
+	};
+	const h = harness({});
+	const result = await classifyWithFallback([A1, B1], async (c) => results[`${c.provider}/${c.id}`]!, h.options);
+	assert.equal(result.decision, "allow");
+	assert.equal(result.io?.model, "github-copilot/haiku");
+	assert.deepEqual(
+		result.io?.attempts.map(({ model, errorKind, retryAfterMs, error }) => ({ model, errorKind, retryAfterMs, error })),
+		[
+			{ model: "anthropic/haiku", errorKind: "rate_limit", retryAfterMs: 1000, error: "429" },
+			{ model: "github-copilot/haiku", errorKind: undefined, retryAfterMs: undefined, error: undefined },
+		],
+	);
+});
