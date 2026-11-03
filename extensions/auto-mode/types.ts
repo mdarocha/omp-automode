@@ -190,6 +190,39 @@ export type ClassifierFailure = {
   retryAfterMs?: number;
 };
 
+/** A recent fail-closed classifier failure, kept for `automode_inspect`. */
+export type ClassifierErrorRecord = Omit<ClassifierFailure, "message"> & {
+  timestamp: number;
+  /** Classifier model, as `provider/id`, when one was resolved. */
+  model?: string;
+};
+
+/** Which enforcement stage produced a decision. */
+export type DecisionStage =
+  | "permissions"
+  | "hard-deny"
+  | "path"
+  | "inside-cwd"
+  | "url-scheme"
+  | "allow"
+  | "read-only"
+  | "classifier-fast"
+  | "classifier-detailed";
+
+/** Settings scope that last set `autoMode.enabled`; `default` when none did. */
+export type ConfigScope = "default" | "global" | "project-local" | "inline";
+
+/** Where the effective enabled state came from. */
+export type EnabledSource = ConfigScope | "override" | "parent";
+
+/** Agent identity the host reports on the extension context (OMP `ctx.agent`). */
+export type AgentIdentity = {
+  kind?: string;
+  id?: string;
+  name?: string;
+  depth?: number;
+};
+
 export type ClassificationDecision = {
   decision: "allow" | "block";
   tier: "hard_deny" | "soft_deny" | "allow" | "explicit_intent" | "none";
