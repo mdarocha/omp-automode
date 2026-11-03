@@ -102,16 +102,11 @@ import {
 } from "./provenance.ts";
 import {
   actionSummary,
-  agentIdentity,
-  bindEnabledOverride,
-  enabledSource,
-  type EnabledOverride,
   formatDenials,
   initialState,
   type PersistedState,
   pushClassifierError,
   pushDenial,
-  releaseEnabledOverride,
   restoreState,
   STATE_ENTRY,
   statusIcon,
@@ -122,6 +117,11 @@ import {
 } from "./state.ts";
 import { deniedGrepResultFiles, narrowGrepSearch } from "./search-scope.ts";
 import { gateUrlSchemePath } from "./url-schemes.ts";
+import {
+  type EnabledOverride,
+  registerSession,
+  type SessionRegistration,
+} from "./session-tree.ts";
 import {
   ASK_ANSWER_ENTRY,
   askAnswersFromDetails,
@@ -375,6 +375,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
     let configDiagnostics: string[] = loadResult.diagnostics;
     let state: AutoModeState = initialState();
     let enabledOverride: EnabledOverride = {};
+    let sessionRegistration: SessionRegistration | undefined;
     let loadedContext = "";
     let hubEntry: HubEntry | undefined;
     let globalConfigNoticeShown = false;
@@ -598,9 +599,9 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       configDiagnostics = loadResult.diagnostics;
       const restored = restoreState(ctx);
       state = restored.state;
-      pendingCreations.clear();
-      enabledOverride = bindEnabledOverride(ctx, restored.enabledOverride);
-      registerParentContextSource(ctx);
+      sessionRegistration?.unregister();
+      sessionRegistration = registerSession(ctx, restored.enabledOverride);
+      enabledOverride = sessionRegistration.enabledOverride;
       if (
         ctx.hasUI &&
         globalConfig.notification &&
@@ -622,11 +623,9 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       }
     });
 
-    pi.on("session_shutdown", (_event, ctx) => {
-      hubEntry?.dispose();
-      hubEntry = undefined;
-      releaseEnabledOverride(ctx, enabledOverride);
-      releaseParentContextSource(ctx);
+    pi.on("session_shutdown", () => {
+      sessionRegistration?.unregister();
+      sessionRegistration = undefined;
     });
 
     pi.on("before_agent_start", (event, ctx) => {

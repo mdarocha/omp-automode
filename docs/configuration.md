@@ -211,7 +211,7 @@ Example:
 }
 ```
 
-`maxUserTranscriptTokens`, `maxToolTranscriptTokens`, and `maxToolResultTranscriptTokens` are approximate token budgets for user, tool-call, and tool-result evidence. They default to 4000, 4000, and 2000, and accept integers of at least 32.
+`maxUserTranscriptTokens` covers human instructions, verified ask answers, and delegated assignments, including retained human evidence from live OMP ancestors. `maxToolTranscriptTokens` covers assistant tool-call payloads. Both are approximate content budgets, excluding JSON metadata and escaping overhead, default to 4000, and accept integers of at least 32. Human intent anchors take priority over delegated text. Content is truncated before JSON serialization; the full serialized request still undergoes classifier context-window checks.
 
 `maxUserTranscriptMessages`, `maxToolTranscriptCalls`, and `maxToolResultTranscriptEntries` limit how many of the newest messages, tool calls, and tool results the classifier sees. They default to 30, 40, and 10, and accept integers of at least 1. Per-entry caps apply on top: an entry that exceeds its cap keeps its start and end.
 
@@ -285,7 +285,7 @@ Without a UI, such as print mode, `/automode settings` prints the current settin
 
 ## Ask-user tools and explicit authorization
 
-Classifier evidence includes normal user messages, verified answers from OMP's built-in `ask` tool, assistant tool-call inputs, and bounded excerpts of recent tool results. Tool results are untrusted and never count as authorization, including output from same-named or extension-provided ask tools such as `@vanillagreen/pi-questions`.
+Classifier evidence uses newline-delimited JSON records with `kind` and `content` fields: human user messages and verified answers from OMP's built-in `ask` tool use `user`, agent-authored assignments use `delegation`, and assistant tool-call inputs use `tool`. JSON escaping keeps embedded labels, newlines, and record-like text inside content; they cannot create new human records. A final `{"kind":"omitted"}` record marks omitted or truncated evidence. OMP workers also receive retained human evidence from live ancestor sessions in this process. Assignments cannot grant human consent. Evidence excludes assistant prose and all other tool results, including answers from same-named or extension-provided ask tools such as `@vanillagreen/pi-questions`.
 
 An OMP `ask` answer counts only when the tool reports itself as `<builtin:ask>` from the `builtin` source. Pi-automode records the question with the selected options, custom answer, and note from the result's structured details. It ignores timeout auto-selections, chat redirects, cancellations, errors, and nested tool calls. The classifier sees the answer as `Answered ask question "<question>": <answer>` at the result's position in the transcript, so a later user message can narrow or revoke it.
 

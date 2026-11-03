@@ -28,7 +28,7 @@ export * from "./auto-mode/judge.ts";
 export * from "./auto-mode/strategy.ts";
 export * from "./auto-mode/paths.ts";
 export * from "./auto-mode/permissions.ts";
-export * from "./auto-mode/settings-menu.ts";
+export * from "./auto-mode/session-tree.ts";
 export * from "./auto-mode/state.ts";
 export * from "./auto-mode/tool-results.ts";
 export * from "./auto-mode/transcript.ts";
