@@ -18,11 +18,12 @@ import { fileURLToPath } from "node:url";
 import {
   HOME,
   PATH_BEARING_TOOLS,
-  PATH_LIST_DELIMITERS,
-  PATH_SELECTOR_BOUNDARY,
+  PI_GLOBAL_SETTINGS,
+  PI_PROJECT_LOCAL_SETTINGS,
+  PI_PROJECT_SHARED_SETTINGS,
   PROFILE_FILES,
-  SELECTOR_PATH_TOOLS,
 } from "./constants.ts";
+import type { ActiveControls } from "./types.ts";
 
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 
@@ -342,48 +343,45 @@ export function isProtectedPath(
   return false;
 }
 
-/** omp agent directories that are protected in addition to the default one. */
-const registeredOmpAgentDirs = new Set<string>();
+const EXTENSION_SOURCE_DIR = dirname(fileURLToPath(import.meta.url));
 
-/**
- * Protect the automode data directory and extensions of the omp agent
- * directory that is active in this process (profile or `PI_CONFIG_DIR`).
- */
-export function registerOmpAgentDir(agentDir: string): void {
-  const resolved = resolve(agentDir);
-  registeredOmpAgentDirs.add(normalizeProtectedPathForMatch(resolved));
-  // Policy checks compare symlink-resolved paths, so register that form too.
-  registeredOmpAgentDirs.add(
-    normalizeProtectedPathForMatch(resolvePathForPolicy(resolved) ?? resolved),
+/** Real paths the running extension executes from. Directories cover everything below them. */
+export const LOADED_EXTENSION_PATHS: readonly string[] = [
+  resolve(EXTENSION_SOURCE_DIR, "../auto-mode.ts"),
+  EXTENSION_SOURCE_DIR,
+  resolve(EXTENSION_SOURCE_DIR, "../vendor"),
+].map((path) => resolvePathForPolicy(path) ?? path);
+
+function isUnderLoadedExtension(normalizedPath: string): boolean {
+  return LOADED_EXTENSION_PATHS.some((root) => {
+    const normalizedRoot = normalizeProtectedPathForMatch(root);
+    return normalizedPath === normalizedRoot ||
+      normalizedPath.startsWith(`${normalizedRoot}/`);
+  });
+}
+
+/** Whether a path is one of the loaded extension's files, after resolving symlinks. */
+export function isLoadedExtensionPath(path: string): boolean {
+  return isUnderLoadedExtension(
+    normalizeProtectedPathForMatch(resolvePathForPolicy(path) ?? resolve(path)),
   );
 }
 
-function isUnderRoot(normalized: string, root: string): boolean {
-  return normalized === root || normalized.startsWith(`${root}/`);
-}
-
-function isGlobalSafetyControlPath(normalized: string): boolean {
-  const piAgentRoot = normalizeProtectedPathForMatch(PI_AGENT_DIR);
-  if (
-    normalized === `${piAgentRoot}/settings.json` ||
-    isUnderRoot(normalized, `${piAgentRoot}/extensions`) ||
-    isUnderRoot(normalized, `${piAgentRoot}/settings`)
-  ) {
-    return true;
-  }
-  const ompAgentRoots = new Set([
-    normalizeProtectedPathForMatch(OMP_DEFAULT_AGENT_DIR),
-    ...registeredOmpAgentDirs,
-  ]);
-  for (const root of ompAgentRoots) {
-    if (
-      isUnderRoot(normalized, `${root}/extensions`) ||
-      isUnderRoot(normalized, `${root}/${OMP_GLOBAL_DATA_DIR_NAME}`)
-    ) {
-      return true;
-    }
-  }
-  return false;
+/** Describe the controls that are in force for a call made from `cwd`. */
+export function describeActiveControls(
+  cwd: string,
+  globalConfigPaths: readonly string[] = PI_GLOBAL_SETTINGS,
+): ActiveControls {
+  return {
+    extensionPaths: [...LOADED_EXTENSION_PATHS],
+    globalConfigPaths: [...globalConfigPaths],
+    projectConfigPaths: [
+      ...PI_PROJECT_LOCAL_SETTINGS,
+      ...PI_PROJECT_SHARED_SETTINGS,
+    ].map((file) => resolve(cwd, file)),
+    envPolicy: Boolean(process.env.PI_AUTOMODE_SETTINGS_JSON),
+    cwd,
+  };
 }
 
 export function isSafetyControlPath(path: string, cwd: string): boolean {
@@ -406,13 +404,13 @@ export function isSafetyControlPath(path: string, cwd: string): boolean {
   if (PROJECT_CONFIG_DIR.test(normalized) && file.startsWith("automode")) {
     return true;
   }
-  if (
-    normalized.includes("/pi-automode/") ||
-    (isInside(policyPath, policyCwd) && file.includes("auto-mode"))
-  ) {
-    return true;
-  }
-  return false;
+  if (normalized.includes("/.pi/") && file.startsWith("automode")) return true;
+  if (isUnderLoadedExtension(normalized)) return true;
+  // Install-directory name. A clone or worktree named like the extension is not one.
+  if (normalized.includes("/extensions/pi-automode/")) return true;
+  // Legacy config names (`auto-mode.json`, `auto-mode.local.json`), not source files.
+  return isInside(policyPath, policyCwd) &&
+    /^auto-mode(?:\..+)?\.json$/.test(file);
 }
 
 export function shellPathTokenToPath(
