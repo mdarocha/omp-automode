@@ -14,18 +14,11 @@ import {
   serializeClassifierAction,
 } from "./classifier.ts";
 import {
-  agentIdOf,
-  ASK_DIALOG_TITLE,
-  askDialogMessage,
-  findAskingAncestor,
-  FORWARDED_ASK_TIMEOUT_MS,
-  forwardedAskMessage,
-  forwardedAskTitle,
-  headlessAskNote,
-  registerSession,
-  releaseSession,
-  type SessionRecord,
-} from "./ask-forwarding.ts";
+  agentIdentity,
+  createHubEntry,
+  globalHubRegistry,
+  type HubEntry,
+} from "./agent-hub.ts";
 import { analyzeBash, type BashAnalysis } from "./bash.ts";
 import {
   AUTO_MODE_GUIDANCE,
@@ -286,8 +279,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
     let state: AutoModeState = initialState();
     let enabledOverride: EnabledOverride = {};
     let loadedContext = "";
-    /** Classifier calls awaiting a model response; parallel tool calls can overlap. */
-    let classifierCallsInFlight = 0;
+    let hubEntry: HubEntry | undefined;
     let globalConfigNoticeShown = false;
     let sessionRecord: SessionRecord | undefined;
     // Dialogs this session has open in an ancestor's UI, closed on shutdown.
@@ -432,6 +424,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       pushDenial(state, denial);
       persist();
       updateUi(ctx);
+      hubEntry?.decided("block", denial.toolName, denial.action);
       if (logCtx.logger.enabled) {
         logCtx.logger.append({
           type: "decision",
@@ -473,6 +466,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       state.lastReason = reason;
       persist();
       updateUi(ctx);
+      hubEntry?.decided("allow", toolName, summary);
       if (logCtx.logger.enabled) {
         logCtx.logger.append({
           type: "decision",
@@ -516,9 +510,18 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         globalConfigNoticeShown = true;
       }
       updateUi(ctx);
+      hubEntry?.dispose();
+      hubEntry = undefined;
+      const agent = agentIdentity(ctx);
+      const registry = agent ? globalHubRegistry(pi) : undefined;
+      if (agent && registry) {
+        hubEntry = createHubEntry(registry, agent);
+      }
     });
 
     pi.on("session_shutdown", (_event, ctx) => {
+      hubEntry?.dispose();
+      hubEntry = undefined;
       releaseEnabledOverride(ctx, enabledOverride);
       if (sessionRecord) {
         releaseSession(ctx, sessionRecord);
@@ -907,8 +910,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         );
       }
 
-      classifierCallsInFlight += 1;
-      updateUi(ctx);
+      hubEntry?.classifyStarted(event.toolName, summary);
       let decision: ClassifyResult;
       try {
         decision = await classify(
@@ -918,8 +920,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           loadedContext,
         );
       } finally {
-        classifierCallsInFlight -= 1;
-        updateUi(ctx);
+        hubEntry?.classifyFinished();
       }
       logClassifierIo(decision, logCtx);
       if (decision.decision === "allow") {
