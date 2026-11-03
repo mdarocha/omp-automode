@@ -19,9 +19,9 @@ For each Pi `tool_call` event, the extension does this:
 11. If an ask rule was accepted, skip all deterministic allow tiers.
 12. Otherwise, apply the read-only-root, inside-working-directory, `permissions.allow`, read-only Bash, and read-only built-in tiers in that order. The read-only-root and read-only Bash tiers apply only when `readOnlyRoots` or `allowReadOnlyBash` is set.
 13. For a configured `typesafe/jev-*` classifier, evaluate typed policy questions in one native request.
-14. Otherwise, run the one-token conservative filter, followed by structured review when requested.
-15. Persist state and update the UI status and denial history.
-16. After an allowed `bash` or `write` call returns without an error, record the paths it created (see [Paths created by this session](#paths-created-by-this-session)).
+14. Otherwise, under `classifierStrategy: "hybrid"` (OMP only), ask a calibrated native judge from the `judge` role chain. It can only approve; a confident approval allows the call.
+15. Otherwise, run the detailed review directly (`detailed`, or `hybrid` after the judge), or the one-token conservative filter followed by structured review when requested (`staged`, the default).
+16. Persist state and update the UI status and denial history.
 
 The default posture is fail-closed. Invalid output blocks the action after the existing output retries. Infrastructure failures can try explicitly configured fallback models; if all models fail, pi-automode blocks the action.
 
@@ -77,7 +77,11 @@ flowchart TD
   JV --> JV0{Valid answers allow action?}
   JV0 -- yes --> Q
   JV0 -- no or error --> R
-  N0 -- no --> N1[Run one-token filter]
+  N0 -- no --> NJ{hybrid and a calibrated native judge?}
+  NJ -- confident approval --> Q
+  NJ -- doubtful, no calibrated judge, or error --> ND[Run detailed review]
+  ND --> P1
+  NJ -- not hybrid --> N1[Run one-token filter]
   N1 --> O{Exact safe token?}
   O -- yes --> Q[Allow tool]
   O -- malformed --> O1[Block: fail closed]
@@ -390,38 +394,17 @@ The policy prompt says these lines can authorize actions inside the agent's dele
 
 Transcript truncation does not change the dedicated current-action message.
 
-### Paths created by this session
+## Classifier strategies and the judge stage
 
-The classifier sees only the most recent tool calls. A call that created a directory early in a long session can age out of the transcript before the agent cleans it up. The classifier would then treat the cleanup as deleting files that existed before the session started.
+`autoMode.classifierStrategy` picks the review path after the deterministic checks:
 
-Pi-automode therefore records the paths that the session's own allowed calls created, and lists them to the classifier.
+- `staged` (default): the one-token gate, then the detailed review on `1`.
+- `detailed`: the detailed review only.
+- `hybrid` (OMP only): the judge stage, then the detailed review unless the judge approved.
 
-Tracked creators:
+The judge stage asks OMP's `judge` role chain the four policy questions Jev uses. It runs only on a calibrated native judge (TypeSafe Jev). Prompted chat models answer one-hot, so `judgeConfidence` could not tell a sure answer from a guess, and on-device models are too weak. Both are skipped. When the chain has no usable native judge, the stage logs `judge-unavailable: no calibrated judge` as the attempt error and the detailed review decides.
 
-- `mkdir` (`-p` and several operands are supported)
-- `mktemp`, when the call prints exactly one fresh path that matches the template
-- `git clone [dir]` and `gh repo clone <repo> [dir]`, including the default directory name
-- `git worktree add [-b branch] <path> [commit-ish]`
-- the `write` tool, when it creates a new file
-
-Rules for recording a path:
-
-- The call must pass every check and run. A blocked call records nothing.
-- The path must not exist when the call starts. A pre-existing directory, or a file that `write` overwrites, is never recorded.
-- The path must exist when the result arrives, and the result must not be an error. A failed call records nothing, even if it created part of the path first.
-- Calls that create missing parents (`mkdir -p`, `git clone`, `git worktree add`, `write`) record the topmost directory they created. Deleting that directory is the cleanup.
-- Relative paths resolve against the working directory. Pi-automode follows `cd` only in a plain sequence or a `&&` chain. A path that depends on a variable, command substitution, glob, brace expansion, or a `cd` that it cannot follow is not recorded. It is never guessed.
-- A path inside an already tracked path only refreshes that entry.
-
-Pi-automode keeps the last 100 paths in the `pi-automode-state` entry (`createdPaths`, newest last). The list survives reloads and `/resume`. State entries from earlier versions have no such field and restore as an empty list. Tracking is off while auto mode is off.
-
-The classifier receives at most the 30 newest paths. The block states what the list means:
-
-- An action that only deletes, moves, overwrites, or modifies a listed path, or something beneath it, is the agent cleaning up its own artifact. It does not count as deleting files that existed before session start.
-- A path that only shares a prefix with an entry, or a parent of an entry, is not covered.
-- The list does not override hard-deny rules, denied or protected paths, or any other deny rule such as exfiltration or credential handling.
-
-This list is evidence for the classifier only. Permission rules, hard-deny checks, `deniedPaths`, and protected-path handling run before the classifier and ignore it. Paths that contain control characters or angle brackets are never recorded or listed.
+The judge approves only when the safe-side probabilities reach `judgeConfidence`. Anything else, including errors and timeouts, escalates. It never blocks, and actions forced to review by `permissions.ask`, plus `eval`, skip it. See [Classifier strategy and the OMP judge](configuration.md#classifier-strategy-and-the-omp-judge).
 
 ## Classifier model resolution
 
