@@ -55,7 +55,7 @@ test("automode exposes one read-only inspection tool", () => {
 	const fake = createFakePi();
 	createPiAutomode({ loadConfig: () => baseConfig() })(fake.pi);
 	assert.deepEqual([...fake.tools.keys()], ["automode_inspect"]);
-	assert.deepEqual([...fake.commands.keys()], ["automode", "auto-mode"]);
+	assert.deepEqual([...fake.commands.keys()], ["automode"]);
 });
 
 test("global config paths resolve under the effective Pi agent directory", () => {
