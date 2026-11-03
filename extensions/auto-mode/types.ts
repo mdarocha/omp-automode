@@ -60,6 +60,10 @@ export type AutoModeSettings = {
   headlessAsk?: HeadlessAskMode;
   /** Path glob patterns (file tools) that are always denied before the classifier. Supports `~` and `*` (matches any characters, including `/`). */
   deniedPaths?: unknown;
+  /** When true, bash commands that are provably pure reads skip the classifier. Never read from shared project config. */
+  allowReadOnlyBash?: boolean;
+  /** Absolute directories outside the working directory where read/grep/find/ls skip the classifier. Supports `~` and `$HOME`. Never read from shared project config. */
+  readOnlyRoots?: unknown;
   maxUserTranscriptTokens?: number;
   maxToolTranscriptTokens?: number;
   /** Keep at most this many ordinary user, coordinator, and peer messages (default 30). Pinned entries are exempt. */
@@ -118,6 +122,8 @@ export type EffectiveConfig = {
   allowInsideWorkingDirectory: boolean;
   headlessAsk: HeadlessAskMode;
   deniedPaths: string[];
+  allowReadOnlyBash: boolean;
+  readOnlyRoots: string[];
   maxUserTranscriptTokens: number;
   maxToolTranscriptTokens: number;
   maxUserTranscriptMessages: number;
@@ -171,57 +177,9 @@ export type DecisionKind =
   | DenialRecord["kind"]
   | "permissions.allow"
   | "read-only"
-  | "inside-working-directory"
-  | "url-scheme";
-
-/** Why a classifier call produced no usable decision. */
-export type ClassifierErrorKind =
-  | "rate_limit"
-  | "timeout"
-  | "server"
-  | "auth"
-  | "format"
-  | "aborted";
-
-export type ClassifierFailure = {
-  kind: ClassifierErrorKind;
-  message: string;
-  /** Delay the provider asked for before the next request, when it said so. */
-  retryAfterMs?: number;
-};
-
-/** A recent fail-closed classifier failure, kept for `automode_inspect`. */
-export type ClassifierErrorRecord = Omit<ClassifierFailure, "message"> & {
-  timestamp: number;
-  /** Classifier model, as `provider/id`, when one was resolved. */
-  model?: string;
-};
-
-/** Which enforcement stage produced a decision. */
-export type DecisionStage =
-  | "permissions"
-  | "hard-deny"
-  | "path"
-  | "inside-cwd"
-  | "url-scheme"
-  | "allow"
-  | "read-only"
-  | "classifier-fast"
-  | "classifier-detailed";
-
-/** Settings scope that last set `autoMode.enabled`; `default` when none did. */
-export type ConfigScope = "default" | "global" | "project-local" | "inline";
-
-/** Where the effective enabled state came from. */
-export type EnabledSource = ConfigScope | "override" | "parent";
-
-/** Agent identity the host reports on the extension context (OMP `ctx.agent`). */
-export type AgentIdentity = {
-  kind?: string;
-  id?: string;
-  name?: string;
-  depth?: number;
-};
+  | "read-only-bash"
+  | "read-only-root"
+  | "inside-working-directory";
 
 export type ClassificationDecision = {
   decision: "allow" | "block";
