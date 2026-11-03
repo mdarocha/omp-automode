@@ -8,7 +8,7 @@
 
 export * from "./auto-mode/agent-messages.ts";
 export * from "./auto-mode/classifier.ts";
-export * from "./auto-mode/classifier-errors.ts";
+export * from "./auto-mode/classifier-models.ts";
 export * from "./auto-mode/bash.ts";
 export * from "./auto-mode/config.ts";
 export * from "./auto-mode/constants.ts";
@@ -18,6 +18,7 @@ export * from "./auto-mode/locations.ts";
 export * from "./auto-mode/log.ts";
 export * from "./auto-mode/model.ts";
 export * from "./auto-mode/model-selector.ts";
+export * from "./auto-mode/omp.ts";
 export * from "./auto-mode/paths.ts";
 export * from "./auto-mode/permissions.ts";
 export * from "./auto-mode/provenance.ts";

@@ -16,7 +16,9 @@ import {
   CLASSIFIER_SYSTEM_PROMPT,
   DEFAULT_FAST_CLASSIFIER_MAX_TOKENS,
 } from "./constants.ts";
-import { formatModelSpec, jevModelId, parseModelSpec } from "./model.ts";
+import { resolveClassifierModels } from "./classifier-models.ts";
+import { formatModelSpec, jevModelId } from "./model.ts";
+import { loadOmpBridge } from "./omp.ts";
 import { classifyWithJev } from "./jev.ts";
 import { formatSessionCreatedPaths } from "./provenance.ts";
 import { buildClassifierTranscript } from "./transcript.ts";
@@ -63,6 +65,8 @@ type ClassifierResolution = {
     env?: Record<string, string>;
   };
   completionPlan?: ClassifierCompletionPlan;
+  /** Why no classifier could be resolved, for the fail-closed reason. */
+  problem?: string;
 };
 
 export function classifierReasoningForConfig(
@@ -78,61 +82,43 @@ async function resolveClassifier(
   config: EffectiveConfig,
   configured: string | undefined,
 ): Promise<ClassifierResolution> {
-  const reasoning = classifierReasoningForConfig(config.classifierReasoningLevel);
-  let model: Model<any> | undefined;
-  try {
-    const parsed = configured ? parseModelSpec(configured) : undefined;
-    model = configured
-      ? parsed ? ctx.modelRegistry.find(parsed.provider, parsed.id) : undefined
-      : ctx.model;
-  } catch (error) {
-    return { reasoning, failure: { kind: "resolution", reason: String(error) } };
-  }
-  if (!model) {
-    return { reasoning, failure: { kind: "resolution", reason: "Classifier model is unavailable." } };
-  }
-
+  const { models, problem } = resolveClassifierModels(
+    ctx,
+    config,
+    await loadOmpBridge(),
+  );
   const { rawComplete, simpleComplete } = createRegistryCompletionFns(
     ctx.modelRegistry,
   );
-  const completionPlan = createClassifierCompletionPlan(
-    model,
-    config.classifierReasoningLevel,
-    rawComplete,
-    simpleComplete,
-  );
-  let auth: Awaited<ReturnType<ExtensionContext["modelRegistry"]["getApiKeyAndHeaders"]>>;
-  const signal = ctx.signal;
-  let onAbort: (() => void) | undefined;
-  try {
-    signal?.throwIfAborted();
-    // The registry auth API has no signal parameter. Stop waiting on cancellation;
-    // Promise.race still handles late settlement of the underlying auth lookup.
-    const pending = ctx.modelRegistry.getApiKeyAndHeaders(model);
-    const aborted = signal && new Promise<never>((_resolve, reject) => {
-      onAbort = () => reject(signal.reason ?? new Error("Classifier request cancelled."));
-      if (signal.aborted) onAbort();
-      else signal.addEventListener("abort", onAbort, { once: true });
-    });
-    auth = await (aborted ? Promise.race([pending, aborted]) : pending);
-  } catch (error) {
-    return { reasoning: completionPlan.reasoning, failure: { kind: "credentials", reason: String(error) } };
-  } finally {
-    if (onAbort) signal?.removeEventListener("abort", onAbort);
+  let reasoning = classifierReasoningForConfig(config.classifierReasoningLevel);
+  let authProblem: string | undefined;
+  // A role chain can list models whose provider has no credentials here; use
+  // the first one that can authenticate.
+  for (const model of models) {
+    const completionPlan = createClassifierCompletionPlan(
+      model,
+      config.classifierReasoningLevel,
+      rawComplete,
+      simpleComplete,
+    );
+    reasoning = completionPlan.reasoning;
+    const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+    if (!auth.ok) {
+      authProblem ??= `${formatModelSpec(model)}: ${auth.error}`;
+      continue;
+    }
+    return {
+      reasoning,
+      classifier: {
+        model: auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model,
+        apiKey: auth.apiKey,
+        headers: auth.headers,
+        env: auth.env,
+      },
+      completionPlan,
+    };
   }
-  if (!auth.ok) {
-    return { reasoning: completionPlan.reasoning, failure: { kind: "credentials", reason: "Classifier credentials are unavailable." } };
-  }
-  return {
-    reasoning: completionPlan.reasoning,
-    classifier: {
-      model: auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model,
-      apiKey: auth.apiKey,
-      headers: auth.headers,
-      env: auth.env,
-    },
-    completionPlan,
-  };
+  return { reasoning, problem: problem ?? authProblem };
 }
 
 type ClassifierCompletionContext = {
@@ -949,8 +935,9 @@ export const defaultClassifyAction: ClassifyAction = async (
     return {
       decision: "block",
       tier: "none",
-      reason: "No classifier model/API key available; auto mode fails closed.",
-      failure: { kind: "no-classifier" },
+      reason: `No classifier model/API key available${
+        resolution.problem ? ` (${resolution.problem})` : ""
+      }; auto mode fails closed.`,
       reasoning: resolution.reasoning,
     };
   }
