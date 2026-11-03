@@ -460,10 +460,9 @@ function segmentHardDeny(
       "sd",
       "sed",
     ].includes(name) &&
-    (raw.includes(`${CONFIG_DIR_NAME}/automode`) ||
-      raw.includes(`${CONFIG_DIR_NAME}/extensions`) ||
-      raw.includes("pi-automode") ||
-      raw.includes("auto-mode.json"))
+    /\.(?:pi|omp)\/automode|\.(?:pi|omp)\/extensions|\.omp\/agent\/(?:automode|extensions)|pi-automode|auto-mode\.json/i.test(
+      segment.raw,
+    )
   ) {
     return "auto-mode or permission safety-control modification is hard-denied";
   }
