@@ -171,7 +171,8 @@ export type DecisionKind =
   | DenialRecord["kind"]
   | "permissions.allow"
   | "read-only"
-  | "inside-working-directory";
+  | "inside-working-directory"
+  | "url-scheme";
 
 /** Why a classifier call produced no usable decision. */
 export type ClassifierErrorKind =
