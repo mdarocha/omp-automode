@@ -67,6 +67,14 @@ import {
   resolveToolInputPath,
 } from "./paths.ts";
 import {
+  claimsForToolCall,
+  confirmCreations,
+  MAX_PENDING_CREATIONS,
+  type PendingCreation,
+  recordCreatedPaths,
+  snapshotCreations,
+} from "./provenance.ts";
+import {
   actionSummary,
   agentIdentity,
   bindEnabledOverride,
@@ -332,9 +340,8 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
     let loadedContext = "";
     let hubEntry: HubEntry | undefined;
     let globalConfigNoticeShown = false;
-    let sessionRecord: SessionRecord | undefined;
-    // Dialogs this session has open in an ancestor's UI, closed on shutdown.
-    const pendingAsks = new Set<AbortController>();
+    // Creating calls that were allowed and are still running, by tool call id.
+    const pendingCreations = new Map<string, PendingCreation>();
 
     function effectiveConfig(): EffectiveConfig {
       return {
@@ -541,6 +548,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       configDiagnostics = loadResult.diagnostics;
       const restored = restoreState(ctx);
       state = restored.state;
+      pendingCreations.clear();
       enabledOverride = bindEnabledOverride(ctx, restored.enabledOverride);
       sessionRecord = registerSession(ctx);
       if (
@@ -601,6 +609,21 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       if (answers.length > 0) {
         pi.appendEntry(ASK_ANSWER_ENTRY, { toolCallId: event.toolCallId, answers });
       }
+      return undefined;
+    });
+
+    pi.on("tool_result", (event) => {
+      const pending = pendingCreations.get(event.toolCallId);
+      if (!pending) return undefined;
+      pendingCreations.delete(event.toolCallId);
+      if (event.isError === true) return undefined;
+      const output = event.content
+        .flatMap((part) => part.type === "text" ? [part.text] : [])
+        .join("\n");
+      const created = confirmCreations(pending, output);
+      if (created.length === 0) return undefined;
+      state.createdPaths = recordCreatedPaths(state.createdPaths, created);
+      persist();
       return undefined;
     });
 
@@ -970,18 +993,13 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         );
       }
 
-      hubEntry?.classifyStarted(event.toolName, summary);
-      let decision: ClassifyResult;
-      try {
-        decision = await classify(
-          ctx,
-          cfg,
-          serializeClassifierAction(event.toolName, input),
-          loadedContext,
-        );
-      } finally {
-        hubEntry?.classifyFinished();
-      }
+      const decision = await classify(
+        ctx,
+        cfg,
+        serializeClassifierAction(event.toolName, input),
+        loadedContext,
+        state.createdPaths,
+      );
       logClassifierIo(decision, logCtx);
       if (decision.decision === "allow") {
         state.classifierAllowed += 1;
@@ -1003,6 +1021,33 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         action: summary,
         kind: "classifier",
       }, logCtx);
+    });
+
+    // Registered right after the enforcement handler above. Pi and OMP stop at
+    // the first handler that blocks, so a call that reaches this one was
+    // allowed. The paths are only recorded as created once the call's result
+    // arrives without an error.
+    pi.on("tool_call", (event, ctx) => {
+      if (!event.toolCallId || !effectiveConfig().enabled) return undefined;
+      try {
+        const claims = claimsForToolCall(
+          event.toolName,
+          event.input as Record<string, unknown>,
+          ctx.cwd,
+          options.analyzeBash ?? analyzeBash,
+        );
+        const pending = claims && snapshotCreations(claims, Date.now());
+        if (!pending) return undefined;
+        if (pendingCreations.size >= MAX_PENDING_CREATIONS) {
+          const [oldest] = pendingCreations.keys();
+          if (oldest !== undefined) pendingCreations.delete(oldest);
+        }
+        pendingCreations.set(event.toolCallId, pending);
+      } catch {
+        // Provenance only gives the classifier more to work with. A failure
+        // here leaves the paths untracked, which keeps it as strict as before.
+      }
+      return undefined;
     });
 
     pi.registerTool({
