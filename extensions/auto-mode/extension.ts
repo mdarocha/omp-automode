@@ -77,6 +77,10 @@ import {
 import { analyzeReadOnlyBash, readOnlyBashPolicy } from "./read-only-bash.ts";
 import { isInsideReadOnlyRoot, isPlainFilePath } from "./read-only-roots.ts";
 import {
+  registerParentContextSource,
+  releaseParentContextSource,
+} from "./parent-session.ts";
+import {
   extractInputPath,
   isInside,
   isProtectedPath,
@@ -583,7 +587,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       state = restored.state;
       pendingCreations.clear();
       enabledOverride = bindEnabledOverride(ctx, restored.enabledOverride);
-      sessionRecord = registerSession(ctx);
+      registerParentContextSource(ctx);
       if (
         ctx.hasUI &&
         globalConfig.notification &&
@@ -609,12 +613,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       hubEntry?.dispose();
       hubEntry = undefined;
       releaseEnabledOverride(ctx, enabledOverride);
-      if (sessionRecord) {
-        releaseSession(ctx, sessionRecord);
-      }
-      for (const pending of pendingAsks) {
-        pending.abort();
-      }
+      releaseParentContextSource(ctx);
     });
 
     pi.on("before_agent_start", (event, ctx) => {
@@ -663,7 +662,10 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       return undefined;
     });
 
-    async function evaluateToolCall(event: ToolCallEvent, ctx: ExtensionContext) {
+    pi.on("tool_call", async (event, ctx) => {
+      // A session that never gets `session_start` (a `/tan` clone) is still
+      // findable by its own subagents once it makes a tool call.
+      registerParentContextSource(ctx);
       // Enforcement order:
       // 1. permission deny/ask rules,
       // 2. deterministic hard-deny checks that never consult the model,
