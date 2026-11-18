@@ -1152,13 +1152,31 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         );
       }
 
-      const decision = await classify(
-        ctx,
-        cfg,
-        serializeClassifierAction(event.toolName, input),
-        loadedContext,
-        describeActiveControls(ctx.cwd, [globalConfig.activePath]),
-      );
+      classifierCallsInFlight += 1;
+      let decision: ClassifyResult;
+      try {
+        updateUi(ctx);
+        hubEntry?.classifyStarted(event.toolName, summary);
+        decision = await classify(
+          ctx,
+          cfg,
+          serializeClassifierAction(event.toolName, input),
+          loadedContext,
+          classifierNotes,
+          state.createdPaths,
+          {
+            ...(evalChecks ? evalClassifierHints(evalChecks) : {}),
+            // An accepted ask rule demands full classifier review, and eval
+            // runs arbitrary code a probability cannot vouch for.
+            skipJudge: askRequiresClassifier || event.toolName === EVAL_TOOL,
+          },
+          describeActiveControls(ctx.cwd, [globalConfig.activePath]),
+        );
+      } finally {
+        classifierCallsInFlight -= 1;
+        hubEntry?.classifyFinished();
+        updateUi(ctx);
+      }
       logClassifierIo(decision, logCtx);
       if (decision.decision === "allow") {
         state.classifierAllowed += 1;
