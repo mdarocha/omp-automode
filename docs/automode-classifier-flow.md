@@ -341,7 +341,19 @@ ${buildClassifierTranscript(...) || "(none)"}
 </classifier-transcript>
 ```
 
-When the session has created paths (see below), the same message ends with a `<session-created-paths>` block. The block is absent otherwise.
+`loadedContext` holds the context files the host loaded, such as `AGENTS.md`, each cut to 4000 characters. Their `<` characters are written as `\u003c`, so a repository file cannot close the block or start a `<classifier-transcript>` of its own.
+
+When `headlessAsk` is `classifier` and a `permissions.ask` rule matched in a session without UI, the message ends with an `<extension-notes>` block. The block holds a note from the extension, not from the transcript:
+
+```text
+<extension-notes>
+- A permissions.ask rule (bash(git push*)) matched this action, but this session has no interactive UI, so no user approved it. ...
+</extension-notes>
+```
+
+Without notes, the block is absent.
+
+When the session has created paths (see below), a `<session-created-paths>` block follows the transcript, ahead of any `<extension-notes>` block. The block is absent otherwise.
 
 The next user message contains the complete current action as JSON. It is
 separate from the transcript. Pi-automode does not truncate it:
