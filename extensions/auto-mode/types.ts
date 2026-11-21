@@ -196,7 +196,77 @@ export type DecisionKind =
   | "read-only"
   | "read-only-bash"
   | "read-only-root"
-  | "inside-working-directory";
+  | "inside-working-directory"
+  | "url-scheme"
+  | "tool-command";
+
+/**
+ * Why a classifier call failed closed. `rate-limit`, `timeout`, `auth`,
+ * `server`, and `aborted` are provider-call failures; `server` also covers
+ * errors nothing else recognises. `invalid-response` is an unusable answer or a
+ * request the provider rejected, `context-limit` an action too large for the
+ * model, and `no-classifier` the lack of any usable model or credential.
+ */
+export type ClassifierErrorKind =
+  | "rate-limit"
+  | "timeout"
+  | "auth"
+  | "server"
+  | "aborted"
+  | "invalid-response"
+  | "context-limit"
+  | "no-classifier";
+
+export type ClassifierStage = "judge" | "fast" | "detailed";
+
+/** Typed cause of a fail-closed classifier block. */
+export type ClassifierFailure = {
+  kind: ClassifierErrorKind;
+  /**
+   * The provider's or harness's error text. It only feeds block reasons: the
+   * decision log and `automode_inspect` record `kind`, `stage`, and
+   * `retryAfterMs`, never this.
+   */
+  message?: string;
+  /** Stage that failed, when the failure happened inside one. */
+  stage?: ClassifierStage;
+  /** Wait the provider requested, when its error carried one. */
+  retryAfterMs?: number;
+};
+
+/** A recent fail-closed classifier failure, kept for `automode_inspect`. */
+export type ClassifierErrorRecord = Omit<ClassifierFailure, "message"> & {
+  timestamp: number;
+  /** Classifier model, as `provider/id`, when one was resolved. */
+  model?: string;
+};
+
+/** Which enforcement stage produced a decision. */
+export type DecisionStage =
+  | "permissions"
+  | "hard-deny"
+  | "path"
+  | "inside-cwd"
+  | "url-scheme"
+  | "allow"
+  | "read-only"
+  | "classifier-judge"
+  | "classifier-fast"
+  | "classifier-detailed";
+
+/** Settings scope that last set `autoMode.enabled`; `default` when none did. */
+export type ConfigScope = "default" | "global" | "project-local" | "inline";
+
+/** Where the effective enabled state came from. */
+export type EnabledSource = ConfigScope | "override" | "parent";
+
+/** Agent identity the host reports on the extension context (OMP `ctx.agent`). */
+export type AgentIdentity = {
+  kind?: string;
+  id?: string;
+  name?: string;
+  depth?: number;
+};
 
 export type ClassificationDecision = {
   decision: "allow" | "block";
