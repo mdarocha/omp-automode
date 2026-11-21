@@ -63,6 +63,9 @@ import {
   type Logger,
 } from "./log.ts";
 import { loadOmpBridge } from "./omp.ts";
+import { automodeCompletions, type ModelChoice } from "./command-completions.ts";
+import { formatModelSpec, ROLE_SELECTOR_PREFIX } from "./model.ts";
+import { jevSelectorChoices } from "./model-selector.ts";
 import {
   chooseClassifierModel,
   validateClassifierSelection,
@@ -385,6 +388,72 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
     let loadedContext = "";
     let hubEntry: HubEntry | undefined;
     let globalConfigNoticeShown = false;
+    let sessionRecord: SessionRecord | undefined;
+    // Dialogs this session has open in an ancestor's UI, closed on shutdown.
+    const pendingAsks = new Set<AbortController>();
+    // How the per-session state above was set up. OMP never emits
+    // `session_start` for `/tan` clones, so a session that gets a hook call
+    // first is initialised by `ensureSession` instead.
+    let sessionInit: "session-start" | "first-use" | undefined;
+
+    // Completion callbacks get no context; model suggestions use the session's registry.
+    let modelRegistry: ExtensionContext["modelRegistry"] | undefined;
+
+    async function classifierModelChoices(): Promise<ModelChoice[]> {
+      const current = effectiveConfig().classifierModel;
+      const choices: ModelChoice[] = [];
+      const bridge = await loadOmpBridge();
+      if (bridge && modelRegistry) {
+        for (const role of bridge.roleNames()) {
+          const [first] = bridge.roleChain(role, modelRegistry);
+          if (first) {
+            choices.push({ selector: `${ROLE_SELECTOR_PREFIX}${role}`, description: formatModelSpec(first) });
+          }
+        }
+      }
+      for (const selector of jevSelectorChoices(current)) {
+        choices.push({ selector, description: "TypeSafe Jev" });
+      }
+      for (const model of modelRegistry?.getAvailable() ?? []) {
+        choices.push({ selector: formatModelSpec(model) });
+      }
+      return choices;
+    }
+
+    function initialiseSession(
+      ctx: ExtensionContext,
+      source: "session-start" | "first-use",
+    ): void {
+      modelRegistry = ctx.modelRegistry;
+      loadResult = loadConfigWithDiagnostics(ctx.cwd, projectIsTrusted(ctx));
+      config = loadResult.config;
+      configDiagnostics = loadResult.diagnostics;
+      const restored = restoreState(ctx);
+      state = restored.state;
+      pendingCreations.clear();
+      sessionRegistration?.unregister();
+      sessionRegistration = registerSession(ctx, restored.enabledOverride);
+      enabledOverride = sessionRegistration.enabledOverride;
+      // Register on both start paths: a `/tan` clone's subagents also look
+      // their ancestors up in these registries.
+      sessionRecord = registerAskSession(ctx);
+      // The Agent Hub entry is made here too, so a `/tan` clone shows up as
+      // `Tan-<id>-automode` although it never gets `session_start`.
+      hubEntry?.dispose();
+      hubEntry = undefined;
+      const agent = hubAgentIdentity(ctx);
+      const registry = agent ? globalHubRegistry(pi) : undefined;
+      if (agent && registry) {
+        hubEntry = createHubEntry(registry, agent);
+      }
+      sessionInit = source;
+    }
+
+    function ensureSession(ctx: ExtensionContext): void {
+      if (!sessionInit) {
+        initialiseSession(ctx, "first-use");
+      }
+    }
     // Creating calls that were allowed and are still running, by tool call id.
     const pendingCreations = new Map<string, PendingCreation>();
 
@@ -1334,7 +1403,8 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       async execute(_toolCallId, params, signal, _onUpdate, ctx) {
         if (signal?.aborted) throw new Error("Auto-mode inspection cancelled");
         const result = inspectAutomode(
-          params.action,
+          // Pi validates the enum; its pi-schema `StringEnum` is opaque to TypeBox inference.
+          params.action as InspectionAction,
           ctx,
           await classifierLabel(ctx),
         );
@@ -1535,6 +1605,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
     pi.registerCommand("automode", {
       description:
         "Control pi-automode: status, on, off, reload, reset, defaults, config, denials, settings, model",
+      getArgumentCompletions: (prefix) => automodeCompletions(prefix, classifierModelChoices),
       handler: handleAutomodeCommand,
     });
   };
