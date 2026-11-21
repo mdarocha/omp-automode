@@ -25,6 +25,10 @@ import {
 } from "./constants.ts";
 import type { ActiveControls } from "./types.ts";
 
+/** A file directly inside a `.pi` or `.omp` directory; deeper paths such as `~/.omp/wt/<checkout>/…` are not project config. */
+const PROJECT_CONFIG_DIR = /\/\.(?:pi|omp)\/[^/]+$/;
+const PROJECT_CONFIG_EXTENSIONS_DIR = /\/\.(?:pi|omp)\/extensions\//;
+
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 
 /** omp drops a stray `:` that precedes a path shape (`:/abs`, `:~/x`, `:./x`, `:C:`). */
@@ -337,6 +341,53 @@ export function isProtectedPath(
   const segments = normalizedResolved.split("/").filter(Boolean);
   for (let i = 0; i < segments.length; i++) {
     if (matchesProtectedPath(segments.slice(i).join("/"), protectedPaths)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** omp agent directories that are protected in addition to the default one. */
+const registeredOmpAgentDirs = new Set<string>();
+
+/**
+ * Protect the automode data directory and extensions of the omp agent
+ * directory that is active in this process (profile or `PI_CONFIG_DIR`).
+ */
+export function registerOmpAgentDir(agentDir: string): void {
+  const resolved = resolve(agentDir);
+  registeredOmpAgentDirs.add(normalizeProtectedPathForMatch(resolved));
+  // Policy checks compare symlink-resolved paths, so register that form too.
+  registeredOmpAgentDirs.add(
+    normalizeProtectedPathForMatch(resolvePathForPolicy(resolved) ?? resolved),
+  );
+}
+
+function isUnderRoot(normalized: string, root: string): boolean {
+  return normalized === root || normalized.startsWith(`${root}/`);
+}
+
+function isGlobalSafetyControlPath(normalized: string): boolean {
+  const piAgentRoot = normalizeProtectedPathForMatch(PI_AGENT_DIR);
+  if (
+    normalized === `${piAgentRoot}/settings.json` ||
+    // Legacy global config (`automode.json`), migrated into effect on startup.
+    (dirname(normalized) === piAgentRoot &&
+      basename(normalized).startsWith("automode")) ||
+    isUnderRoot(normalized, `${piAgentRoot}/extensions`) ||
+    isUnderRoot(normalized, `${piAgentRoot}/settings`)
+  ) {
+    return true;
+  }
+  const ompAgentRoots = new Set([
+    normalizeProtectedPathForMatch(OMP_DEFAULT_AGENT_DIR),
+    ...registeredOmpAgentDirs,
+  ]);
+  for (const root of ompAgentRoots) {
+    if (
+      isUnderRoot(normalized, `${root}/extensions`) ||
+      isUnderRoot(normalized, `${root}/${OMP_GLOBAL_DATA_DIR_NAME}`)
+    ) {
       return true;
     }
   }
