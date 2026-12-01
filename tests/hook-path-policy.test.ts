@@ -5,6 +5,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import {
+	DEFAULT_DENIED_PATHS,
 	DEFAULT_PROTECTED_PATHS,
 	buildEffectiveConfigFromSources,
 	createPiAutomode,
@@ -21,10 +22,27 @@ import {
 	setupHookTest,
 } from "./test-helpers.ts";
 
-test("allowInsideWorkingDirectory defaults to false and deniedPaths defaults to empty", () => {
+test("allowInsideWorkingDirectory defaults to false and deniedPaths defaults to the credential stores", () => {
 	const config = buildEffectiveConfigFromSources({});
 	assert.equal(config.allowInsideWorkingDirectory, false);
-	assert.deepEqual(config.deniedPaths, []);
+	assert.deepEqual(config.deniedPaths, DEFAULT_DENIED_PATHS);
+	assert.ok(DEFAULT_DENIED_PATHS.includes("~/.ssh/*"));
+});
+
+test("the default deniedPaths block file tools on credential stores before any classifier call", async () => {
+	const home = os.homedir();
+	for (const path of [`${home}/.ssh/id_ed25519`, `${home}/.aws/credentials`, "~/.config/gh/hosts.yml", `${home}/.netrc`]) {
+		const harness = await setupHookTest({ config: buildEffectiveConfigFromSources({}) });
+
+		const result = await harness.emit("tool_call", {
+			toolName: "read",
+			input: { path },
+		}, harness.ctx) as { block?: boolean; reason?: string };
+
+		assert.equal(result.block, true, path);
+		assert.match(result.reason ?? "", /Path denied by policy/);
+		assert.equal(harness.classifierCalls, 0);
+	}
 });
 
 test("resolveInputPath mirrors Pi path normalization", () => {
@@ -137,7 +155,7 @@ test("validateSettingsFile rejects non-boolean allowInsideWorkingDirectory and b
 
 test("validateSettingsFile accepts valid allowInsideWorkingDirectory and deniedPaths", () => {
 	const diagnostics = validateSettingsFile(
-		{ autoMode: { allowInsideWorkingDirectory: true, deniedPaths: ["*.env"] } },
+		{ autoMode: { allowInsideWorkingDirectory: true, deniedPaths: ["$defaults", "*.env"] } },
 		"inline",
 	);
 	assert.equal(diagnostics.length, 0);
@@ -145,7 +163,7 @@ test("validateSettingsFile accepts valid allowInsideWorkingDirectory and deniedP
 
 test("validateSettingsFile flags deniedPaths patterns that can never match an absolute path", () => {
 	const diagnostics = validateSettingsFile(
-		{ autoMode: { deniedPaths: ["config.json", "src/secret.txt", "~foo"] } },
+		{ autoMode: { deniedPaths: ["$defaults", "config.json", "src/secret.txt", "~foo"] } },
 		"inline",
 	);
 	assert.equal(diagnostics.length, 3);
@@ -158,6 +176,7 @@ test("validateSettingsFile flags deniedPaths patterns that can never match an ab
 		{
 			autoMode: {
 				deniedPaths: [
+					"$defaults",
 					"*.env",
 					"**/id_rsa",
 					"~/.ssh/*",
@@ -172,16 +191,22 @@ test("validateSettingsFile flags deniedPaths patterns that can never match an ab
 	assert.equal(valid.length, 0);
 });
 
-test("validateSettingsFile accepts $defaults in deniedPaths as a no-op", () => {
-	const diagnostics = validateSettingsFile(
-		{ autoMode: { deniedPaths: ["$defaults", "*.env"] } },
-		"inline",
+test("deniedPaths expands $defaults to the credential stores, and omitting it replaces them with a diagnostic", () => {
+	const kept = { autoMode: { deniedPaths: ["$defaults", "*.env"] } };
+	assert.deepEqual(validateSettingsFile(kept, "inline"), []);
+	assert.deepEqual(
+		buildEffectiveConfigFromSources({ globalSettings: [kept] }).deniedPaths,
+		[...DEFAULT_DENIED_PATHS, "*.env"],
 	);
-	assert.equal(diagnostics.length, 0);
-	const config = buildEffectiveConfigFromSources({
-		globalSettings: [{ autoMode: { deniedPaths: ["$defaults", "*.env"] } }],
-	});
-	assert.deepEqual(config.deniedPaths, ["*.env"]);
+
+	const replaced = { autoMode: { deniedPaths: ["*.env"] } };
+	assert.deepEqual(validateSettingsFile(replaced, "inline"), [
+		'inline: deniedPaths omits "$defaults" and replaces the built-in deniedPaths rules',
+	]);
+	assert.deepEqual(
+		buildEffectiveConfigFromSources({ globalSettings: [replaced] }).deniedPaths,
+		["*.env"],
+	);
 });
 
 test("allowInsideWorkingDirectory wins over classifyReadOnlyTools for in-cwd reads", async () => {

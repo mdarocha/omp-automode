@@ -36,6 +36,8 @@ import {
 	baseConfig,
 	createFakeCtx,
 	createFakePi,
+	withInline,
+	withTempDir,
 } from "./test-helpers.ts";
 
 test("model-visible config diagnostics omit JSON parser excerpts", () => {
@@ -854,8 +856,8 @@ test("invalid loaded classifier model cannot make a classified tool call throw",
   }
 });
 
-test("classifier reasoning level defaults to server choice and follows configurable precedence", () => {
-	assert.equal(buildEffectiveConfigFromSources({}).classifierReasoningLevel, undefined);
+test("classifier reasoning level defaults to low and follows configurable precedence", () => {
+	assert.equal(buildEffectiveConfigFromSources({}).classifierReasoningLevel, "low");
 
 	const config = buildEffectiveConfigFromSources({
 		globalSettings: [{ autoMode: { classifierReasoningLevel: "low" } }],
@@ -882,7 +884,7 @@ test("classifier reasoning level accepts the supported values and ignores shared
 	const shared = buildEffectiveConfigFromSources({
 		projectSharedSettings: [{ autoMode: { classifierReasoningLevel: "high" } }],
 	});
-	assert.equal(shared.classifierReasoningLevel, undefined);
+	assert.equal(shared.classifierReasoningLevel, "low");
 });
 
 test("invalid classifier reasoning levels produce diagnostics and do not override valid config", () => {
@@ -1155,6 +1157,9 @@ test("config validation reports unknown keys, wrong types, and missing defaults"
 });
 
 test("transcript token budgets have conservative defaults and validate overrides", () => {
+	const defaults = buildEffectiveConfigFromSources({});
+	assert.equal(defaults.maxUserTranscriptTokens, 8000);
+	assert.equal(defaults.maxToolTranscriptTokens, 4000);
 	const config = buildEffectiveConfigFromSources({
 		projectLocalSettings: [{
 			autoMode: {
@@ -1183,8 +1188,65 @@ test("transcript token budgets have conservative defaults and validate overrides
 			} as any,
 		}],
 	});
-	assert.equal(invalidConfig.maxUserTranscriptTokens, 4000);
+	assert.equal(invalidConfig.maxUserTranscriptTokens, 8000);
 	assert.equal(invalidConfig.maxToolTranscriptTokens, 4000);
+});
+
+test("the OMP runtime adds the agent coordination entries to the default environment", () => {
+	const pi = buildEffectiveConfigFromSources({});
+	const omp = buildEffectiveConfigFromSources({}, "omp");
+	assert.equal(pi.environment.some((entry) => entry.includes("<irc")), false);
+	assert.deepEqual(omp.environment.slice(0, pi.environment.length), pi.environment);
+	const added = omp.environment.slice(pi.environment.length);
+	assert.equal(added.length, 2);
+	assert.match(added[0]!, /^Agent coordination: a message wrapped in `<irc from="parent" \.\.\.>` comes from the coordinating agent/);
+	assert.match(added[1]!, /^A coordinator HOLD covers only the action it names/);
+
+	const extended = buildEffectiveConfigFromSources({
+		globalSettings: [{ autoMode: { environment: ["$defaults", "Personal domain: example.org"] } }],
+	}, "omp");
+	assert.deepEqual(extended.environment, [...omp.environment, "Personal domain: example.org"]);
+	const replaced = buildEffectiveConfigFromSources({
+		globalSettings: [{ autoMode: { environment: ["Personal domain: example.org"] } }],
+	}, "omp");
+	assert.deepEqual(replaced.environment, ["Personal domain: example.org"]);
+});
+
+test("the extension takes its environment defaults from the host runtime", async () => {
+	await withTempDir((dir) => withInline(undefined, async () => {
+		const environmentFor = async (omp: boolean): Promise<string[]> => {
+			const fake = createFakePi();
+			if (omp) {
+				Object.assign(fake.pi, { pi: { getAgentDir: () => dir } });
+			}
+			createPiAutomode({
+				prepareGlobalConfig: () => ({ status: "current", activePath: join(dir, "global.json") }),
+			})(fake.pi);
+			const ctx = createFakeCtx(fake.entries, { cwd: dir });
+			await fake.emit("session_start", { type: "session_start" }, ctx);
+			const output = await fake.tools.get("automode_inspect")!.execute(
+				"call",
+				{ action: "config" },
+				undefined,
+				undefined,
+				ctx,
+			);
+			return output.details.config.environment;
+		};
+
+		const piEnvironment = await environmentFor(false);
+		const ompEnvironment = await environmentFor(true);
+		assert.equal(piEnvironment.some((entry) => entry.includes("<irc")), false);
+		assert.equal(ompEnvironment.length, piEnvironment.length + 2);
+		assert.ok(ompEnvironment.some((entry) => entry.includes('<irc from="parent"')));
+	}));
+});
+
+test("the built-in classifier settings favour a hybrid review with low reasoning and a long timeout", () => {
+	const defaults = buildEffectiveConfigFromSources({});
+	assert.equal(defaults.classifierStrategy, "hybrid");
+	assert.equal(defaults.classifierReasoningLevel, "low");
+	assert.equal(defaults.classifierModel, undefined);
 });
 
 test("classifyReadOnlyTools defaults to false", () => {
@@ -1199,8 +1261,8 @@ test("fastClassifierMaxTokens defaults to 512 and is configurable", () => {
 	assert.equal(config.fastClassifierMaxTokens, 2048);
 });
 
-test("classifierTimeoutMs defaults to 20000 and is configurable", () => {
-	assert.equal(buildEffectiveConfigFromSources({}).classifierTimeoutMs, 20_000);
+test("classifierTimeoutMs defaults to 40000 and is configurable", () => {
+	assert.equal(buildEffectiveConfigFromSources({}).classifierTimeoutMs, 40_000);
 	const config = buildEffectiveConfigFromSources({
 		globalSettings: [{ autoMode: { classifierTimeoutMs: 5000 } }],
 	});
@@ -1247,7 +1309,7 @@ test("validateSettingsFile rejects classifierTimeoutMs above the Node timer limi
 		buildEffectiveConfigFromSources({
 			globalSettings: [{ autoMode: { classifierTimeoutMs: 2_147_483_648 } }],
 		}).classifierTimeoutMs,
-		20_000,
+		40_000,
 	);
 });
 

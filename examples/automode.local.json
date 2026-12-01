@@ -7,8 +7,8 @@
     "allowReadOnlyBash": false,
     "readOnlyRoots": [],
     "deniedPaths": [
+      "$defaults",
       "*.env",
-      "~/.ssh/*",
       "/etc/*"
     ],
     "environment": [

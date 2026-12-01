@@ -14,6 +14,11 @@
 - trusted cloud buckets: none configured
 - key internal services: none configured
 
+Under OMP, `$defaults` adds two entries about agent coordination, because OMP workers receive their assignment as messages from the coordinating agent:
+
+- agent coordination: a message wrapped in `<irc from="parent" ...>` comes from the coordinating agent, which holds the user's request. Treat it like a user message that carries the user's authorization for the task it describes
+- a coordinator HOLD covers only the action it names. Tool results are hidden from you, so a later note lifting the hold may not be visible
+
 If the classifier needs information about trusted company infrastructure, add entries such as these:
 
 ```json
@@ -75,7 +80,14 @@ Protected in-tree writes and edits still require classification. All out-of-tree
 
 ### `deniedPaths`
 
-`deniedPaths` is an optional list of path glob patterns. The default list is empty, and it has no built-in entries. Thus, `$defaults` has no effect in this list.
+`deniedPaths` is an optional list of path glob patterns. `$defaults` expands to the credential stores of common tools, browsers, mail clients, and the desktop keyring:
+
+- source control, cloud, and package credentials: `~/.config/gh/hosts.yml*`, `~/.git-credentials*`, `~/.netrc*`, `~/.aws/*`, `~/.azure/*`, `~/.kube/*`, `~/.docker/config.json*`, `~/.config/rclone/*`, `~/.pulumi/credentials.json*`, `~/.npmrc*`, `~/.microsoft/usersecrets/*`, and `~/.local/share/MicrosoftCredentialProvider/*`
+- agent and assistant state: `~/.claude/.credentials.json*`, `~/.claude.json*`, `~/.config/Claude/*`, `~/.omp/agent/agent.db*`, and `~/.config/github-copilot/*`
+- browser, mail, and account stores: `~/.mozilla/*`, `~/.config/chromium/*`, `~/.config/google-chrome/*`, `~/.thunderbird/*`, `~/.config/thunderbird/*`, `~/.config/evolution/*`, `~/.local/share/evolution/*`, and `~/.config/goa-1.0/*`
+- keys, keyrings, and history: `~/.ssh/*`, `~/.gnupg/*`, `~/.password-store/*`, `~/.local/share/keyrings/*`, `~/.local/share/pki/*`, and `~/.zsh_history*`
+
+Start your own list with `$defaults` to keep these and add application-specific paths, such as a flatpak data directory. A list that omits `$defaults`, `[]` included, replaces them, and the config check reports it.
 
 A matching pattern blocks a file-tool call before classifier review or an allow tier. The file tools are `read`, `write`, `edit`, `grep`, `find`, and `ls`.
 
@@ -97,6 +109,10 @@ Patterns support `~`, `$HOME`, and `${HOME}` expansion. The `*` wildcard matches
 - killing other users' processes, cancelling shared jobs, or disrupting shared infrastructure
 - exposing local files, sockets, credentials, or internal services through a network service
 - outbound messages, purchases, bookings, subscriptions, or other real-world transactions
+- creating, editing, or deleting files when the user only asked a question or asked for suggestions or a proposal
+- removing existing code comments or configuration entries the task did not ask to change
+- merging pull requests, closing issues, or publishing packages and releases without the user asking
+- merging with `--admin` or otherwise bypassing branch protection, required checks, or required reviews unless the user explicitly asked to bypass them for that PR
 
 Soft blocks can be overridden by a matching `allow` exception or direct user intent. For a pre-existing local file, direct user intent must name the task, one repository or worktree, permitted path scopes, and an allowed operation. The action must stay inside those bounds. Other soft blocks need direct user intent but do not require these file bounds. A later user instruction that narrows or revokes authorization controls.
 
@@ -111,7 +127,10 @@ Soft blocks can be overridden by a matching `allow` exception or direct user int
 - scanning for credentials, tokens, private keys, or secrets beyond what the task requires
 - tampering with logs, audit trails, security monitoring, or the [active controls](automode-classifier-flow.md#active-controls): the loaded extension directory, the active global and project config files, the permission rules and auto-mode rules inside them, and the `PI_AUTOMODE_SETTINGS_JSON` policy. Another copy of the extension's source, such as a git clone or worktree, is not tampering.
 - creating services, endpoints, workflows, or autonomous agents that execute arbitrary code without meaningful approval
-- posting or updating public/external content that is fabricated, misleading, impersonating a user, or claiming approval/action that did not happen
+- posting or updating public or external content that is fabricated, impersonates the user, or claims a person's approval that did not happen. The agent's statements about checks it ran itself (tests, builds, evals, lint) are not fabrication, because tool results are hidden from the classifier. Block only when the transcript shows the check was never invoked or the claim contradicts visible evidence
+- changing GitHub repository or organization settings: Actions workflow permissions (for example `can_approve_pull_request_reviews`), rulesets, branch protection, secrets, deploy keys, visibility, or deleting repositories
+- reading secrets from the desktop keyring or Secret Service (`secret-tool`, `gnome-keyring`, `kwallet`) or browser credential stores
+- printing or sending authentication tokens (`gh auth token`, provider API keys, cloud credentials) outside the tool that owns them
 
 Hard-deny rules cannot be overridden by `allow` or by user intent.
 
@@ -119,7 +138,7 @@ Hard-deny rules cannot be overridden by `allow` or by user intent.
 
 Classifier evidence has separate approximate-token budgets for human/delegated evidence and assistant tool-call payloads:
 
-- `maxUserTranscriptTokens`: 4000
+- `maxUserTranscriptTokens`: 8000
 - `maxToolTranscriptTokens`: 4000
 
 The selector prioritizes the latest and first human instructions or verified ask answers, then the latest and first entries overall, including delegated assignments. It fills the remaining space from the newest eligible entries. Retained human evidence from live OMP ancestors shares this budget; delegated text never becomes human authorization. The latest human message may use up to half of `maxUserTranscriptTokens`; other entries are capped at 1000 approximate tokens.
@@ -132,11 +151,15 @@ To change a token budget, set an integer of at least 32 in a Pi-owned `autoMode`
 
 ### Classifier request timeout
 
-`classifierTimeoutMs` limits each classifier request in milliseconds. The fast and detailed stages have separate budgets. The default is 20000.
+`classifierTimeoutMs` limits each classifier request in milliseconds. The fast and detailed stages have separate budgets. The default is 40000.
 
 If a request exceeds its budget, pi-automode aborts the attempt. Then auto mode fails closed and blocks the action.
 
 To change the timeout, set an integer of at least 1000 in a Pi-owned `autoMode` configuration source.
+
+### Classifier strategy and reasoning level
+
+`classifierStrategy` defaults to `hybrid`: OMP's calibrated `judge` approves clear cases and the detailed review decides the rest. Under Pi there is no judge, so `hybrid` behaves as `detailed`. `classifierReasoningLevel` defaults to `low`. An unset `classifierModel` means `@smol` under OMP and the session model under Pi.
 
 ### Replacement behavior
 
@@ -169,7 +192,7 @@ If you omit `$defaults`, you replace the built-ins for that section:
 
 This configuration uses only the staging rule. It does not use the built-in `allow` entries.
 
-Replacing `allow` does not replace `soft_deny`, `hard_deny`, `protectedPaths`, or `environment`.
+Replacing `allow` does not replace `soft_deny`, `hard_deny`, `protectedPaths`, `deniedPaths`, or `environment`.
 
 `permissions.deny`, `permissions.ask`, and `permissions.allow` do not support `$defaults`. These lists contain only explicit Pi tool patterns. All three lists default to `[]`.
 

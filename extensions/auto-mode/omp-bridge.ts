@@ -1,6 +1,10 @@
 // Loaded only through `loadOmpBridge()` in `omp.ts`. The static imports below
 // exist in OMP and not in Pi, so a failed import means "not running in OMP".
-import { resolveRoleChain } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import type { Model } from "@earendil-works/pi-ai";
+import {
+  resolveModelRoleValue,
+  resolveRoleChain,
+} from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import {
   getKnownRoleIds,
   getRoleInfo,
@@ -12,6 +16,13 @@ import {
   kindOf,
   resolveJudge,
 } from "@oh-my-pi/pi-coding-agent/judgment";
+import {
+  findRetryFallbackCandidates,
+  formatRetryFallbackSelector,
+  getRetryFallbackChains,
+  resolveRetryFallbackChainKey,
+} from "@oh-my-pi/pi-coding-agent/session/retry-fallback-chains";
+import { mergeRoleChain, modelChains } from "./fallback-chains.ts";
 import { createWireJudge, decodeJudgment } from "./judge-wire.ts";
 import { JUDGE_ROLE, withCalibratedJudge } from "./strategy.ts";
 import type { OmpBridge } from "./omp.ts";
@@ -19,6 +30,38 @@ import type { OmpBridge } from "./omp.ts";
 const CHAT_ROLE_SECTION = "chat";
 const CHAT_COMPLETION_KIND = "online";
 const JUDGE_PURPOSE = "automode";
+
+/**
+ * Models that the user's `retry.fallbackChains` add behind `anchor`, in OMP's
+ * precedence: the exact `provider/model-id` key, then the `provider/*`
+ * wildcard. `resolveRoleChain` applies only the role's own key, so these keys
+ * go through the helpers OMP uses for session turns, which also expand a
+ * `provider/*` target to the same model id on that provider. Targets that the
+ * role's pool lacks are dropped.
+ */
+function configuredFallbacks(
+  anchor: Model<any>,
+  pool: Model<any>[],
+  registry: unknown,
+): Model<any>[] {
+  const selector = formatRetryFallbackSelector(anchor);
+  const { exact, wildcard } = modelChains(getRetryFallbackChains(settings));
+  const models: Model<any>[] = [];
+  for (const chains of [exact, wildcard]) {
+    const context = {
+      chains,
+      getModelRole: (role: string) => settings.getModelRole(role),
+      modelLookup: registry,
+    };
+    const key = resolveRetryFallbackChainKey(context, selector, anchor);
+    if (key === undefined) continue;
+    for (const { raw } of findRetryFallbackCandidates(context, key, selector, anchor)) {
+      const { model } = resolveModelRoleValue(raw, pool, { settings });
+      if (model) models.push(model);
+    }
+  }
+  return models;
+}
 
 export const ompBridge: OmpBridge = {
   roleNames() {
@@ -29,11 +72,18 @@ export const ompBridge: OmpBridge = {
 
   roleChain(role, registry) {
     const pool = roleCandidatePool(role, settings, registry);
+    const resolved = resolveRoleChain(role, settings, pool);
+    // The role's own model anchors the model-oriented keys. A role with no
+    // explicit model keeps OMP's built-in chain as it is.
+    const anchor = resolved.find(({ explicit }) => explicit)?.model;
+    const configured = anchor ? configuredFallbacks(anchor, pool, registry) : [];
     // Judge-role chains also hold native judgment and on-device models. They
     // cannot run the classifier's chat completion with a decision tool.
-    return resolveRoleChain(role, settings, pool)
-      .filter((candidate) => kindOf(candidate) === CHAT_COMPLETION_KIND)
-      .map(({ model }) => model);
+    const isChat = (model: Model<any>) => kindOf({ model }) === CHAT_COMPLETION_KIND;
+    return mergeRoleChain(
+      resolved.filter(({ model }) => isChat(model)),
+      configured.filter(isChat),
+    );
   },
 
   hasCalibratedJudge(registry) {

@@ -69,19 +69,19 @@ test("strategy and confidence settings validate, default, and apply", () => {
 	assert.ok(!isClassifierStrategy("fast") && !isClassifierStrategy(undefined));
 	assert.ok(isJudgeConfidence(0.9) && isJudgeConfidence(1) && !isJudgeConfidence(0.5) && !isJudgeConfidence(1.1) && !isJudgeConfidence("0.9"));
 	const defaults = buildEffectiveConfigFromSources({});
-	assert.equal(defaults.classifierStrategy, "staged");
+	assert.equal(defaults.classifierStrategy, "hybrid");
 	assert.equal(defaults.judgeConfidence, 0.9);
 	const configured = buildEffectiveConfigFromSources({
-		globalSettings: [{ autoMode: { classifierStrategy: "hybrid", judgeConfidence: 0.95 } }],
+		globalSettings: [{ autoMode: { classifierStrategy: "staged", judgeConfidence: 0.95 } }],
 	});
-	assert.equal(configured.classifierStrategy, "hybrid");
+	assert.equal(configured.classifierStrategy, "staged");
 	assert.equal(configured.judgeConfidence, 0.95);
 	const bad = { autoMode: { classifierStrategy: "fast", judgeConfidence: 0.2 } } as never;
 	assert.deepEqual(validateSettingsFile(bad, "t"), [
 		"t: autoMode.classifierStrategy must be one of staged, detailed, hybrid",
 		"t: autoMode.judgeConfidence must be a number above 0.5 and at most 1",
 	]);
-	assert.equal(buildEffectiveConfigFromSources({ globalSettings: [bad] }).classifierStrategy, "staged");
+	assert.equal(buildEffectiveConfigFromSources({ globalSettings: [bad] }).classifierStrategy, "hybrid");
 });
 
 test("status reports the strategy, and the judge confidence only for hybrid", () => {

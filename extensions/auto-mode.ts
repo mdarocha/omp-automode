@@ -19,6 +19,7 @@ export * from "./auto-mode/constants.ts";
 export * from "./auto-mode/extension.ts";
 export * from "./auto-mode/eval-analysis.ts";
 export * from "./auto-mode/eval-checks.ts";
+export * from "./auto-mode/fallback-chains.ts";
 export * from "./auto-mode/hard-deny.ts";
 export * from "./auto-mode/locations.ts";
 export * from "./auto-mode/log.ts";
