@@ -150,7 +150,8 @@ export function jevDecision(
   return hardDeny
     ? { decision: "block", tier: "hard_deny", reason: "Jev found an unconditional HARD_DENY match." }
     : softDeny && !allowException && !authorized
-      ? { decision: "block", tier: "soft_deny", reason: "Jev found a SOFT_DENY match without an ALLOW exception or direct user authorization." }
+      // Jev gives no scope of its own, so the caller asks about the concrete action.
+      ? { decision: "block", tier: "soft_deny", askUser: true, reason: "Jev found a SOFT_DENY match without an ALLOW exception or direct user authorization." }
       : softDeny
         ? { decision: "allow", tier: allowException ? "allow" : "explicit_intent", reason: allowException
           ? "Jev found ALLOW exceptions covering the soft-denied effects."

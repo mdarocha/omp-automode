@@ -221,7 +221,7 @@ test("allowInsideWorkingDirectory with classifyReadOnlyTools classifies out-of-c
 
 test("allowInsideWorkingDirectory classifies Pi path aliases outside cwd", async () => {
 	const harness = await setupHookTest({
-		config: baseConfig({ allowInsideWorkingDirectory: true }),
+		config: baseConfig({ allowInsideWorkingDirectory: true, softDenyAction: "block" }),
 		classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "outside" }),
 	});
 
@@ -560,6 +560,7 @@ test("allowInsideWorkingDirectory allows protected in-cwd reads without the clas
 
 test("tool_call hook uses classifier mock for non-read-only actions", async () => {
 	const harness = await setupHookTest({
+		config: baseConfig({ softDenyAction: "block" }),
 		classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "mock block" }),
 	});
 
@@ -604,6 +605,7 @@ test("classifier-allowed action increments classifierAllowed only", async () => 
 
 test("classifier-denied action increments classifierDenied only", async () => {
 	const harness = await setupHookTest({
+		config: baseConfig({ softDenyAction: "block" }),
 		classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "mock block" }),
 	});
 
@@ -649,7 +651,7 @@ test("write to protected path goes to classifier", async () => {
 
 test("write to protected path blocked by classifier", async () => {
 	const harness = await setupHookTest({
-		config: baseConfig(),
+		config: baseConfig({ softDenyAction: "block" }),
 		classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "no" }),
 	});
 
@@ -744,6 +746,7 @@ test("workflow writes cannot bypass classifier hard-deny rules", async () => {
 
 test("write outside the working tree still goes to the classifier", async () => {
 	const harness = await setupHookTest({
+		config: baseConfig({ softDenyAction: "block" }),
 		classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "outside tree" }),
 	});
 
@@ -764,6 +767,7 @@ test("write through an in-tree symlink to an unprotected outside directory still
 		symlinkSync(outside, join(project, "linked-outside"));
 		const harness = await setupHookTest({
 			ctx: createFakeCtx([], { cwd: project }),
+			config: baseConfig({ softDenyAction: "block" }),
 			classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "symlink escape" }),
 		});
 
@@ -788,6 +792,7 @@ test("dangling in-tree symlink to a nonexistent outside target still goes to the
 		symlinkSync(join(outside, "future.txt"), join(project, "dangling"));
 		const harness = await setupHookTest({
 			ctx: createFakeCtx([], { cwd: project }),
+			config: baseConfig({ softDenyAction: "block" }),
 			classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "dangling escape" }),
 		});
 
@@ -812,6 +817,7 @@ test("writes through symlink loops still go to the classifier", async () => {
 		symlinkSync("loop-a", join(project, "loop-b"));
 		const harness = await setupHookTest({
 			ctx: createFakeCtx([], { cwd: project }),
+			config: baseConfig({ softDenyAction: "block" }),
 			classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "unresolved loop" }),
 		});
 
@@ -897,6 +903,7 @@ test("write through symlink to protected path triggers classifier", async () => 
 
 		const harness = await setupHookTest({
 			ctx: createFakeCtx([], { cwd: tmpDir }),
+			config: baseConfig({ softDenyAction: "block" }),
 			classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "no writes to git via symlink" }),
 		});
 
@@ -920,6 +927,7 @@ test("cross-project write to protected path triggers classifier", async () => {
 
 		const harness = await setupHookTest({
 			ctx: createFakeCtx([], { cwd: projectA }),
+			config: baseConfig({ softDenyAction: "block" }),
 			classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "cross-project .git write" }),
 		});
 

@@ -73,14 +73,14 @@ Pi-automode writes one `decision` entry for each tool-call decision. Each allowe
 | `cwd` | working directory |
 | `tool` | tool name, for example `bash` or `write` |
 | `summary` | `actionSummary` — tool name + input JSON (truncated) |
-| `kind` | enforcement path: `permissions.deny`, `permissions.ask`, `deterministic-hard-deny`, `deterministic-path-deny`, `permissions.allow`, `inside-working-directory`, `url-scheme`, `classifier`, `classifier-unavailable`, `read-only`, `read-only-bash`, `read-only-root`, `tool-command`, or `setup`. `automode_inspect` calls log as `read-only`. `tool-command` is a tool that OMP ran as a Bash command after the classifier allowed that Bash call. |
+| `kind` | enforcement path: `permissions.deny`, `permissions.ask`, `deterministic-hard-deny`, `deterministic-path-deny`, `permissions.allow`, `inside-working-directory`, `url-scheme`, `classifier`, `classifier-unavailable`, `soft-deny-approved`, `soft-deny-remembered`, `read-only`, `read-only-bash`, `read-only-root`, `tool-command`, or `setup`. `automode_inspect` calls log as `read-only`. `tool-command` is a tool that OMP ran as a Bash command after the classifier allowed that Bash call. `soft-deny-approved` is a call that the classifier blocked with tier `soft_deny` and the user then approved; its `reason` is `User approved soft-deny: <classifier reason>`. `soft-deny-remembered` is a soft denial that the user had already approved for the session; its `reason` names the approved scope and the classifier's reason, and no dialog opened. A declined soft denial, including one the user declined earlier in the session, logs as a `classifier` block. |
 | `outcome` | `allow` or `block` |
 | `reason` | the reason string (classifier reason, or the deterministic/permission reason) |
 | `classifierModel` | the configured primary classifier model; absent when the session model is the primary |
 | `classifier` | for classifier-routed decisions: `{ model?, failures }`. `model` is the last model sent a request. Each failure contains `model`, `kind` (`resolution`, `credentials`, or `request`), and `reason`. Present even when `classifierIo` is off. |
 | `reasoning` | classifier reasoning mode and requested or effective level. See the examples below. |
-| `durationMs` | milliseconds from the tool call reaching auto mode to this decision. It includes any wait on a `permissions.ask` prompt. |
-| `stage` | what decided: `permissions`, `hard-deny`, `path`, `inside-cwd`, `url-scheme`, `allow`, `read-only` (also the stage of `read-only-bash` and `read-only-root` decisions), `classifier-judge`, `classifier-fast`, or `classifier-detailed`. It is absent for `setup` blocks, `tool-command` allows, and a classifier decision that never reached a model call. For a classifier decision it names the last stage that ran, so `classifier-fast` is a fast allow or a fast-stage failure, and `classifier-judge` is a hybrid judge approval. |
+| `durationMs` | milliseconds from the tool call reaching auto mode to this decision. It includes any wait on a `permissions.ask` or soft-denial prompt. |
+| `stage` | what decided: `permissions`, `hard-deny`, `path`, `inside-cwd`, `url-scheme`, `allow`, `read-only` (also the stage of `read-only-bash` and `read-only-root` decisions), `classifier-judge`, `classifier-fast`, or `classifier-detailed`. It is absent for `setup` blocks, `tool-command` allows, and a classifier decision that never reached a model call. For a classifier decision it names the last stage that ran, so `classifier-fast` is a fast allow or a fast-stage failure, and `classifier-judge` is a hybrid judge approval. A `soft-deny-approved` or `soft-deny-remembered` allow names the classifier stage that raised the soft denial. |
 | `agent` | `{ id, name, kind }` of the agent that issued the call. OMP reports it (`kind` is `main` or `sub`). Pi reports no agent, so the field is absent. |
 | `hasUI` | whether the session had an interactive UI. A headless session cannot answer `permissions.ask`. |
 | `errorKind` | present only when the classifier failed closed instead of judging the action: `rate-limit`, `timeout`, `auth`, `server`, `aborted`, `provider`, `invalid-response`, `context-limit`, or `no-classifier`. A normal classifier denial has no `errorKind`. |
@@ -141,7 +141,7 @@ The entry follows all related classifier-usage `message` entries. It precedes th
 | `model` | classifier model, for example `anthropic/claude-haiku-4` |
 | `reasoning` | `server-default`, or the explicit requested and effective model-supported level |
 | `prompt.system` | the full system policy with `environment`/`allow`/`soft_deny`/`hard_deny` rules interpolated |
-| `prompt.context` | the shared context message: loaded project instructions + classifier transcript, plus the `<session-created-paths>` block when the session has created paths |
+| `prompt.context` | the shared context message: loaded project instructions + classifier transcript, plus the `<auto-mode-dialog-answers>` block when the user has answered soft-deny dialogs and the `<session-created-paths>` block when the session has created paths |
 | `prompt.action` | the complete, untruncated current tool action JSON |
 | `prompt.fastInstruction` | the exact one-token filter instruction |
 | `prompt.detailedInstruction` | the exact structured-review instruction |

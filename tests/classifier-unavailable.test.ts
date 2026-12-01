@@ -194,7 +194,10 @@ test("the tool hook reports an unavailable classifier as its own kind, not a pol
 });
 
 test("a classifier policy block keeps kind classifier and counts as a classifier denial", async () => {
-	const hook = await setupHookTest({ classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "outside scope" }) });
+	const hook = await setupHookTest({
+		config: baseConfig({ softDenyAction: "block" }),
+		classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "outside scope" }),
+	});
 	const result = await hook.emit("tool_call", { toolName: "bash", input: { command: "npm publish" } }, hook.ctx) as { block?: boolean; reason?: string };
 	assert.equal(result.block, true);
 	assert.doesNotMatch(result.reason ?? "", /not a policy denial/);

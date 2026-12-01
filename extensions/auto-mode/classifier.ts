@@ -16,6 +16,11 @@ import {
   CLASSIFIER_SYSTEM_PROMPT,
   DEFAULT_FAST_CLASSIFIER_MAX_TOKENS,
 } from "./constants.ts";
+import {
+  MAX_APPROVAL_SCOPE_CHARS,
+  renderDialogAnswers,
+  sanitizeScope,
+} from "./approvals.ts";
 import { resolveClassifierModels } from "./classifier-models.ts";
 import {
   failureFromResponse,
@@ -339,6 +344,9 @@ const CLASSIFIER_CONTEXT_MARGIN_TOKENS = 4096;
 const CLASSIFIER_CHARS_PER_TOKEN = 4;
 const CLASSIFIER_ESTIMATED_IMAGE_CHARS = 4800;
 const CLASSIFIER_DECISIONS = ["allow", "block"] as const;
+const DECISION_KEYS = ["decision", "tier", "reason", "approval_scope", "ask_user"];
+// A strict-schema answer carries every key; the two soft_deny-only ones may be missing from a lenient one.
+const REQUIRED_DECISION_KEYS = ["decision", "reason", "tier"];
 const CLASSIFIER_TIERS = [
   "hard_deny",
   "soft_deny",
@@ -355,6 +363,12 @@ export const CLASSIFIER_DECISION_TOOL: Tool = {
       decision: StringEnum(CLASSIFIER_DECISIONS),
       tier: StringEnum(CLASSIFIER_TIERS),
       reason: Type.String({ minLength: 1 }),
+      // Strict schemas need every key, so the two soft_deny-only fields are nullable.
+      approval_scope: Type.Union([
+        Type.String({ minLength: 1, maxLength: MAX_APPROVAL_SCOPE_CHARS }),
+        Type.Null(),
+      ]),
+      ask_user: Type.Union([Type.Boolean(), Type.Null()]),
     },
     { additionalProperties: false },
   ),
@@ -521,8 +535,9 @@ export function parseClassifierDecision(
   }
 
   const arguments_ = rawArguments as Record<string, unknown>;
-  const keys = Object.keys(arguments_).sort();
-  if (keys.join(",") !== "decision,reason,tier") return undefined;
+  const keys = Object.keys(arguments_);
+  if (keys.some((key) => !DECISION_KEYS.includes(key))) return undefined;
+  if (!REQUIRED_DECISION_KEYS.every((key) => keys.includes(key))) return undefined;
   if (arguments_.decision !== "allow" && arguments_.decision !== "block") {
     return undefined;
   }
@@ -542,11 +557,29 @@ export function parseClassifierDecision(
   if (typeof arguments_.reason !== "string" || arguments_.reason.trim() === "") {
     return undefined;
   }
-  return {
+  const decision: ClassificationDecision = {
     decision: arguments_.decision,
     tier,
     reason: arguments_.reason,
   };
+  const scope = arguments_.approval_scope ?? null;
+  const askUser = arguments_.ask_user ?? null;
+  if (scope === null && askUser === null) return decision;
+  // Only a soft denial can be put to the user; a scope or flag elsewhere is a malformed answer.
+  if (decision.decision !== "block" || tier !== "soft_deny") return undefined;
+  if (askUser !== null && typeof askUser !== "boolean") return undefined;
+  if (
+    scope !== null &&
+    (typeof scope !== "string" || scope.length > MAX_APPROVAL_SCOPE_CHARS ||
+      sanitizeScope(scope) === "")
+  ) {
+    return undefined;
+  }
+  // Asking needs something to show the user.
+  if (askUser === true && scope === null) return undefined;
+  if (scope !== null) decision.approvalScope = scope;
+  if (askUser !== null) decision.askUser = askUser;
+  return decision;
 }
 
 function stageMessage(text: string): UserMessage {
@@ -968,7 +1001,9 @@ export const defaultClassifyAction: ClassifyAction = async (
     loadedContext || "(none)"
   }\n</loaded-project-instructions>\n\n<classifier-transcript>\n${
     transcript || "(none)"
-  }\n</classifier-transcript>${createdPaths && `\n\n${createdPaths}`}${buildExtensionNotes(notes)}`;
+  }\n</classifier-transcript>${renderDialogAnswers(hints?.answers)}${
+    createdPaths && `\n\n${createdPaths}`
+  }${buildExtensionNotes(notes)}`;
   const bridge = await loadOmpBridge();
   if (jevModelId(config.classifierModel)) {
     // Jev has no fast stage; it only needs the analysis notes beside the action.

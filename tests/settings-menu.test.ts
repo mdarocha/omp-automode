@@ -578,7 +578,7 @@ test("usage and the command description list settings and the model selector for
 	await h.run("bogus");
 
 	assert.deepEqual(h.lastNotification(), {
-		message: "Usage: /automode [status|on|off|reload|reset|defaults|config|denials|settings|model [provider/id|@role]]",
+		message: "Usage: /automode [status|on|off|reload|reset|forget-approvals|defaults|config|denials|settings|model [provider/id|@role]]",
 		type: "error",
 	});
 	assert.match(h.fake.commands.get("automode")!.description ?? "", /denials, settings, model$/);

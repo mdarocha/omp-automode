@@ -263,6 +263,7 @@ test("a classifier denial is not a failure", async () => {
 		const sessionFile = join(dir, "s.jsonl");
 		const s = await startSession({
 			sessionFile,
+			config: baseConfig({ log: { enabled: true, classifierIo: false }, softDenyAction: "block" }),
 			classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "denied" }),
 		});
 		await s.emit("tool_call", { toolName: "bash", input: { command: "npm publish" } }, s.ctx);
@@ -279,6 +280,7 @@ test("inspect status reports last decision kind without the reason", async () =>
 	try {
 		const s = await startSession({
 			sessionFile: join(dir, "s.jsonl"),
+			config: baseConfig({ log: { enabled: true, classifierIo: false }, softDenyAction: "block" }),
 			classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "SECRET-REASON" }),
 		});
 		await s.emit("tool_call", { toolName: "bash", input: { command: "npm publish" } }, s.ctx);

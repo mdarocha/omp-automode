@@ -133,7 +133,7 @@ test("a forwarded approval still goes to the classifier and skips the allow tier
 	const allow = parseToolPattern("bash(*)");
 	assert.ok(allow);
 	const worker = await startWorker("fwd-classifier", {
-		config: askConfig({ permissionAllow: [allow] }),
+		config: askConfig({ permissionAllow: [allow], softDenyAction: "block" }),
 		classifier: "block",
 	});
 

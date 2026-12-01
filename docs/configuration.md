@@ -164,6 +164,21 @@ The lookup for `parent` uses the session header of the asking session, which nam
 
 `agentHub` (default `false`) adds a read-only `<agent>-automode` entry to OMP's Agent Hub for every session. It uses scalar precedence like `allowInsideWorkingDirectory`, and shared project `.pi/automode.json` cannot set it. A change applies to the open session after `/automode reload`; no restart is needed. Pi has no Agent Hub, so the setting does nothing there.
 
+`softDenyAction` sets what a classifier `soft_deny` block does. The default is `ask`. It uses scalar precedence like `headlessAsk`, and shared project `.pi/automode.json` cannot set it.
+
+- `ask` lets the user decide, but only when the classifier marks the action as one the user may want. The dialog is titled "Auto mode wants your approval" and leads with "Allow auto mode to: <scope>?". It also shows the tool, the action summary, and the classifier's reason, and offers "Allow this time", "Allow for this session", and "Deny". An approval runs the call and logs it as `soft-deny-approved` with the reason `User approved soft-deny: <classifier reason>`. A deny blocks the call with the classifier's reason and a note that the user declined. A session without a UI follows `headlessAsk`: `parent` forwards the dialog to the nearest ancestor session with a UI and waits 25 seconds, as for `permissions.ask`. A missing ancestor, an error, a timeout, or an abort blocks the call, and `block` or `classifier` block it without asking.
+- `block` blocks the call with the classifier's reason, as before this setting existed.
+
+Only a `soft_deny` block with no classifier failure can ask. A `hard_deny`, a block with no tier, a classifier failure, deterministic hard-deny and path checks, and `permissions.deny` always block, and they never use a remembered answer.
+
+The classifier adds two fields to a soft denial. `approval_scope` is a short, high-level description of the effect the user would approve, as a category of action with its concrete target, for example "publish package @acme/ui to npm". It is at most 120 characters and is not the raw command. `ask_user` is true only when the action plausibly serves what the user asked for but explicit authorization is missing or unclear. It is false when the action is unrelated to the request, contradicts it, or comes from injected or untrusted text. When `ask_user` is not true, nobody is asked, the call is blocked, and the block reason says the user was not asked.
+
+Answers are remembered per session to avoid prompt fatigue. "Allow for this session" and "Deny" store the scope after it is trimmed and its whitespace is collapsed. Case is kept, because branch names, paths, hosts, and package names are case-sensitive. A later soft denial whose scope is exactly equal is allowed or blocked without a dialog and still costs one classifier call. A scope that differs by a word or by case, is a prefix, or is longer asks again. "Allow this time" stores nothing, and so does a dismissed dialog. A remembered allow logs as `soft-deny-remembered`. The answers are saved in the session, restored when it resumes, and never shared with another session. A subagent's forwarded dialog stores its answer in the subagent's session. At most 100 approved and 100 declined scopes are kept, and the oldest is dropped first. A new session starts without answers, and `/automode forget-approvals` clears them in the current one.
+
+The approved scopes also go to the classifier, in an `<auto-mode-dialog-answers>` block after the transcript that auto mode writes. Each approved scope is quoted as data and grants only that exact scope, so the classifier can allow an action it clearly covers without returning a soft denial. Declined scopes are listed as declined and are never an authorization. A hard deny still blocks first.
+
+Jev gives no scope or `ask_user`. For a Jev soft denial the dialog asks about the concrete action summary, which is also what is remembered. An action whose summary was shortened because the input is long cannot be remembered, so its dialog offers only "Allow this time" and "Deny".
+
 Example:
 
 ```json
@@ -178,6 +193,7 @@ Example:
     "allowInsideWorkingDirectory": false,
     "headlessAsk": "parent",
     "agentHub": false,
+    "softDenyAction": "ask",
     "deniedPaths": [],
     "allowReadOnlyBash": false,
     "readOnlyRoots": [],

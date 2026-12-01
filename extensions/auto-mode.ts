@@ -6,7 +6,9 @@
  * Only read-only built-in tools bypass classification; every side-effecting action goes through the classifier.
  */
 
-export * from "./auto-mode/agent-messages.ts";
+export * from "./auto-mode/agent-hub.ts";
+export * from "./auto-mode/approvals.ts";
+export * from "./auto-mode/ask-forwarding.ts";
 export * from "./auto-mode/classifier.ts";
 export * from "./auto-mode/classifier-errors.ts";
 export * from "./auto-mode/classifier-fallback.ts";

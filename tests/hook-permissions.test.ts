@@ -909,6 +909,7 @@ test("tool_call blocks pathname-expanded executables before broad Bash allows an
 
 test("only hard-deny blocks offer the known-rewrite exception", async () => {
 	const harness = await setupHookTest({
+		config: baseConfig({ softDenyAction: "block" }),
 		classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "classifier denial" }),
 	});
 	const result = await harness.emit("tool_call", {
@@ -1258,7 +1259,7 @@ test("permissions.allow does not cover protected in-tree writes", async () => {
 	const project = mkdtempSync(join(os.tmpdir(), "pi-automode-allow-protected-"));
 	try {
 		const harness = await setupHookTest({
-			config: baseConfig({ permissionAllow: [pattern] }),
+			config: baseConfig({ permissionAllow: [pattern], softDenyAction: "block" }),
 			ctx: createFakeCtx([], { cwd: project }),
 			classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "protected hook write" }),
 		});
@@ -1314,6 +1315,7 @@ test("permissions.allow does not cover case-variant protected writes", async () 
 			config: baseConfig({
 				permissionAllow: [pattern],
 				protectedPaths: [".zshrc"],
+				softDenyAction: "block",
 			}),
 			ctx: createFakeCtx([], { cwd: project }),
 			classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "protected profile write" }),
@@ -1367,7 +1369,7 @@ test("permissions.allow does not cover protected out-of-tree edits", async () =>
 		mkdirSync(join(base, "other/.git"), { recursive: true });
 		mkdirSync(project, { recursive: true });
 		const harness = await setupHookTest({
-			config: baseConfig({ permissionAllow: [pattern] }),
+			config: baseConfig({ permissionAllow: [pattern], softDenyAction: "block" }),
 			ctx: createFakeCtx([], { cwd: project }),
 			classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "foreign git config" }),
 		});
