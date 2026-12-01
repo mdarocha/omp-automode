@@ -21,10 +21,9 @@ export type ClassifierSelection = { spec: string } | { error: string };
 
 /**
  * Ask the user for a classifier model. Under OMP a first list offers the model
- * roles, because OMP's select-only model picker lists models only, and leads to
- * OMP's native picker for a specific model. Pi shows its own model list.
- * Resolves to a `provider/id`, `@role`, or `typesafe/jev-*` selector, or
- * undefined when the user dismisses the prompt.
+ * roles and leads to a plain list of every available model. Pi shows that
+ * model list directly. Resolves to a `provider/id`, `@role`, or
+ * `typesafe/jev-*` selector, or undefined when the user dismisses the prompt.
  */
 export async function chooseClassifierModel(
   ctx: ExtensionContext,
@@ -61,23 +60,9 @@ export async function chooseClassifierModel(
   if (picked === undefined) {
     return undefined;
   }
-  if (picked !== BROWSE_MODELS_OPTION) {
-    return selectors[picked];
-  }
-  try {
-    return await bridge.pickModel(
-      ctx,
-      parseClassifierSelector(active)?.kind === "model" ? active : undefined,
-    );
-  } catch (error) {
-    ctx.ui.notify(
-      `OMP model picker unavailable (${
-        error instanceof Error ? error.message : String(error)
-      }); showing the plain model list`,
-      "warning",
-    );
-    return promptForClassifierModel(ctx, current);
-  }
+  return picked === BROWSE_MODELS_OPTION
+    ? promptForClassifierModel(ctx, current)
+    : selectors[picked];
 }
 
 /**

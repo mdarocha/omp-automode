@@ -1,11 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import {
-  fuzzyFilter,
-  Input,
-  matchesKey,
-  SelectList,
-} from "@earendil-works/pi-tui";
-import type { SelectItem } from "@earendil-works/pi-tui";
+import { CURRENT_OPTION_MARKER } from "./constants.ts";
 import { formatModelSpec, jevModelId } from "./model.ts";
 
 const JEV_LATEST_SELECTOR = "typesafe/jev-latest";
@@ -18,112 +12,35 @@ export function jevSelectorChoices(current?: string): string[] {
     : [JEV_LATEST_SELECTOR];
 }
 
-/** Interactive model selector shown when `/automode model` is run without arguments. */
-export function promptForClassifierModel(
+/**
+ * List every available model, plus the Jev selectors, in the host's `select`
+ * dialog. OMP and Pi both provide it, and OMP filters long lists as you type.
+ * Resolves to a `provider/id` or `typesafe/jev-*` selector, or undefined when
+ * there is no UI, nothing to pick, or the dialog is dismissed.
+ */
+export async function promptForClassifierModel(
   ctx: ExtensionContext,
   current?: string,
 ): Promise<string | undefined> {
   if (!ctx.hasUI) {
-    return Promise.resolve(undefined);
+    return undefined;
   }
-  const available = ctx.modelRegistry.getAvailable();
-
-  const items: SelectItem[] = available.map((model) => {
-    const spec = formatModelSpec(model);
-    return {
-      value: spec,
-      label: `${model.id} \u001b[2m[${model.provider}]\u001b[0m`,
-      description: spec === current ? "\u2713" : undefined,
-    };
-  });
+  const specs = new Set(ctx.modelRegistry.getAvailable().map(formatModelSpec));
   for (const spec of jevSelectorChoices(current)) {
-    if (items.some((item) => item.value === spec)) continue;
-    items.push({
-      value: spec,
-      label: `${jevModelId(spec)} \u001b[2m[typesafe]\u001b[0m`,
-      description: spec === current ? "\u2713" : undefined,
-    });
+    specs.add(spec);
   }
-  if (items.length === 0) return Promise.resolve(undefined);
-  items.sort((a, b) => a.label.localeCompare(b.label));
+  if (specs.size === 0) {
+    return undefined;
+  }
 
-  return ctx.ui.custom<string | undefined>((tui, theme, _keybindings, done) => {
-    const filterInput = new Input();
-    filterInput.onEscape = () => done(undefined);
-
-    let filtered: SelectItem[] = items;
-    let selectList = buildModelList(filtered, theme, filterInput, done, tui);
-
-    function applyFilter(query: string): void {
-      filtered = query
-        ? fuzzyFilter(items, query, (item) => `${item.label} ${item.value}`)
-        : items;
-      selectList = buildModelList(filtered, theme, filterInput, done, tui);
-      tui.requestRender();
-    }
-
-    return {
-      render(width: number) {
-        const selected = selectList.getSelectedItem();
-        const lines: string[] = [];
-        lines.push(theme.fg("accent", theme.bold("Select classifier model")));
-        lines.push(
-          theme.fg(
-            "dim",
-            "Use /login for Pi providers; set TYPESAFE_API_KEY for Jev.",
-          ),
-        );
-        lines.push("");
-        lines.push(filterInput.render(width).join("\n"));
-        lines.push("");
-        lines.push(...selectList.render(width));
-        lines.push("");
-        if (selected) {
-          lines.push(theme.fg("muted", `Model Name: ${selected.label}`));
-        }
-        return lines;
-      },
-      invalidate() {
-        /* no-op */
-      },
-      handleInput(data: string) {
-        if (
-          matchesKey(data, "up") || matchesKey(data, "down") ||
-          matchesKey(data, "return") || matchesKey(data, "escape")
-        ) {
-          selectList.handleInput(data);
-          tui.requestRender();
-          return;
-        }
-        filterInput.handleInput(data);
-        applyFilter(filterInput.getValue());
-      },
-    };
-  });
-}
-
-function buildModelList(
-  items: SelectItem[],
-  theme: any,
-  filterInput: Input,
-  done: (value: string | undefined) => void,
-  tui: any,
-): SelectList {
-  const maxVisible = Math.min(10, Math.max(1, items.length));
-  const list = new SelectList(items, maxVisible, {
-    selectedPrefix: (text) => theme.fg("accent", text),
-    selectedText: (text) => theme.fg("accent", text),
-    description: (text) => theme.fg("muted", text),
-    scrollInfo: (text) => theme.fg("dim", text),
-    noMatch: (text) => theme.fg("warning", text),
-  });
-  list.setSelectedIndex(0);
-  list.onCancel = () => done(undefined);
-  list.onSelect = (item) => done(item.value);
-  list.onSelectionChange = () => tui.requestRender();
-  filterInput.onSubmit = () => {
-    const selected = list.getSelectedItem();
-    if (selected) done(selected.value);
-  };
-  return list;
+  const selectors = new Map<string, string>();
+  for (const spec of [...specs].sort((a, b) => a.localeCompare(b))) {
+    const text = jevModelId(spec) ? `${spec} (TypeSafe Jev)` : spec;
+    selectors.set(spec === current ? `${text}${CURRENT_OPTION_MARKER}` : text, spec);
+  }
+  const picked = await ctx.ui.select(
+    "Select classifier model\nUse /login for providers; set TYPESAFE_API_KEY for Jev.",
+    [...selectors.keys()],
+  );
+  return picked === undefined ? undefined : selectors.get(picked);
 }
