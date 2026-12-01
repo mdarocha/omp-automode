@@ -18,7 +18,7 @@ For each Pi `tool_call` event, the extension does this:
 10. Run path-deny checks, including recursive search scopes and symlink aliases. OMP's `grep` is narrowed with exclusions instead of blocked when a scope can reach a denied path.
 11. If an ask rule was accepted, skip all deterministic allow tiers.
 12. Otherwise, apply the read-only-root, `scheme://`, inside-working-directory, `permissions.allow`, read-only Bash, and read-only built-in tiers in that order. The read-only-root and read-only Bash tiers apply only when `readOnlyRoots` or `allowReadOnlyBash` is set. Then allow a tool that OMP ran as a Bash tool command when the classifier allowed that Bash call (see [OMP tool commands](#omp-tool-commands)).
-13. For a configured `typesafe/jev-*` classifier, evaluate typed policy questions in one native request.
+13. For a configured `typesafe/jev-*` classifier, evaluate one typed outcome question in one native request.
 14. Otherwise, under `classifierStrategy: "hybrid"` (OMP only), ask a calibrated native judge from the `judge` role chain. It can only approve; a confident approval allows the call.
 15. Otherwise, run the detailed review directly (`detailed`, or `hybrid` after the judge), or the one-token conservative filter followed by structured review when requested (`staged`, the default).
 16. Persist state and update the UI status and denial history.
@@ -73,7 +73,7 @@ flowchart TD
   L -- no --> N
 
   N --> N0{TypeSafe Jev?}
-  N0 -- yes --> JV[Evaluate typed policy questions]
+  N0 -- yes --> JV[Evaluate typed outcome question]
   JV --> JV0{Valid answers allow action?}
   JV0 -- yes --> Q
   JV0 -- no or error --> R
@@ -280,7 +280,7 @@ Deterministic safety-control checks still resolve paths canonically before class
 
 The classifier call is made by `defaultClassifyAction`.
 
-Pi/OMP chat models receive a stable system policy, a shared context message, and a final stage instruction. Both chat stages use the same shared prefix. Thus, supported providers can reuse it. Jev receives the policy in each typed question's instructions and the shared context and full action in `state`.
+Pi/OMP chat models receive a stable system policy, a shared context message, and a final stage instruction. Both chat stages use the same shared prefix. Thus, supported providers can reuse it. Jev receives the policy in its question's instructions and the shared context and full action in `state`.
 
 To inspect each classifier request and raw response, enable `autoMode.log.classifierIo`. See [Observability logging](observability-logging.md).
 
@@ -410,9 +410,9 @@ Transcript truncation does not change the dedicated current-action message.
 - `detailed`: the detailed review only.
 - `hybrid` (OMP only): the judge stage, then the detailed review unless the judge approved.
 
-The judge stage asks OMP's `judge` role chain the four policy questions Jev uses. It runs only on a calibrated native judge (TypeSafe Jev). Prompted chat models answer one-hot, so `judgeConfidence` could not tell a sure answer from a guess, and on-device models are too weak. Both are skipped. When the chain has no usable native judge, the stage logs `judge-unavailable: no calibrated judge` as the attempt error and the detailed review decides.
+The judge stage asks OMP's `judge` role chain the outcome question that Jev models answer. Other System One models keep the four policy questions: when the model that answers is not a Jev model, the stage sends the four questions once and uses those answers. It runs only on a calibrated native judge (TypeSafe Jev). Prompted chat models answer one-hot, so `judgeConfidence` could not tell a sure answer from a guess, and on-device models are too weak. Both are skipped. When the chain has no usable native judge, the stage logs `judge-unavailable: no calibrated judge` as the attempt error and the detailed review decides.
 
-The judge approves only when the safe-side probabilities reach `judgeConfidence`. Anything else, including errors and timeouts, escalates. It never blocks, and actions forced to review by `permissions.ask`, plus `eval`, skip it. See [Classifier strategy and the OMP judge](configuration.md#classifier-strategy-and-the-omp-judge).
+The judge approves a Jev model's answer only when P(allow) reaches `judgeConfidence`, and the answers of another System One model only when their safe-side probabilities do. Anything else, including errors and timeouts, escalates. It never blocks, and actions forced to review by `permissions.ask`, plus `eval`, skip it. See [Classifier strategy and the OMP judge](configuration.md#classifier-strategy-and-the-omp-judge).
 
 ## Classifier model resolution
 
@@ -424,7 +424,7 @@ Pi-automode uses `autoMode.classifierModel` as the primary model. If that field 
 
 `/automode model provider/model-id`, `/automode model @role`, the interactive model picker, and `/automode settings` save `autoMode.classifierModel` and the other editable settings to `~/.pi/agent/extensions/pi-automode/config.json`. Project-local `.pi/automode.local.json` can still override that global choice.
 
-`typesafe/jev-*` selects the native TypeSafe API and reads `TYPESAFE_API_KEY` from the environment instead of consulting the Pi registry. Under OMP without that key, it asks OMP's `judge` role chain instead, which can reach Jev through OpenRouter (see [Jev through OpenRouter](configuration.md#jev-through-openrouter)). One request evaluates four yes/no Choice questions. Local code gives hard-deny matches unconditional precedence, then permits soft-denied effects only when ALLOW exceptions or retained direct user authorization cover all of them. Missing or invalid answers block the action.
+`typesafe/jev-*` selects the native TypeSafe API and reads `TYPESAFE_API_KEY` from the environment instead of consulting the Pi registry. Under OMP without that key, it asks OMP's `judge` role chain instead, which can reach Jev through OpenRouter (see [Jev through OpenRouter](configuration.md#jev-through-openrouter)). One request puts a single Choice question with three options, listed with the safest first: `needs_user_approval`, `hard_deny`, and `allow`. Local code allows the action when P(allow) is at least 0.7 and otherwise blocks, as a hard deny when P(hard_deny) is at least P(needs_user_approval) and as a soft deny when it is lower. Through the judge chain, a model that is not a Jev model is sent the four yes/no Choice questions instead. For those, local code gives hard-deny matches unconditional precedence, then permits soft-denied effects only when ALLOW exceptions or retained direct user authorization cover all of them. Missing or invalid answers block the action.
 
 Jev uses the configured request deadline and `ctx.signal`, but no chat reasoning preference, output-token budget, tool call, session-cache key, or retry stage. Explicit reasoning requests are logged as effective `off`. Its response's versioned model ID, token usage, raw valid response, and tier decision use the existing observability format as one detailed-stage attempt. See [Jev configuration](configuration.md#typesafe-jev).
 

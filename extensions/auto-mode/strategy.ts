@@ -1,4 +1,4 @@
-import type { ClassifierStrategy } from "./types.ts";
+import type { ClassificationDecision, ClassifierStrategy } from "./types.ts";
 
 export const CLASSIFIER_STRATEGIES: readonly ClassifierStrategy[] = [
   "staged",
@@ -28,6 +28,13 @@ export type JudgeProbabilities = {
   soft_deny: number;
   allow_exception: number;
   direct_authorization: number;
+};
+
+/** The Jev outcome question's three options, as the probability of each. */
+export type OutcomeProbabilities = {
+  allow: number;
+  needs_user_approval: number;
+  hard_deny: number;
 };
 
 export type JudgeVerdict = {
@@ -71,6 +78,39 @@ export function judgeVerdict(
     };
   }
   return { allow: false, tier: "none", reason: `soft_deny not ruled out (${summary})` };
+}
+
+/** Probability of `allow` the standalone Jev classifier needs before it allows an action. Fitted on Jev 1.14. */
+export const JEV_ALLOW_THRESHOLD = 0.7;
+
+function outcomeSummary(outcome: OutcomeProbabilities): string {
+  return `P(allow)=${outcome.allow.toFixed(2)}, P(needs_user_approval)=${
+    outcome.needs_user_approval.toFixed(2)
+  }, P(hard_deny)=${outcome.hard_deny.toFixed(2)}`;
+}
+
+/**
+ * The standalone decision from Jev's outcome answer: allow only when
+ * P(allow) reaches `JEV_ALLOW_THRESHOLD`. A block is a hard deny when
+ * HARD_DENY is at least as likely as needing approval, else a soft deny.
+ * Reasons never carry provider text.
+ */
+export function outcomeDecision(outcome: OutcomeProbabilities): ClassificationDecision {
+  const summary = outcomeSummary(outcome);
+  if (outcome.allow >= JEV_ALLOW_THRESHOLD) {
+    return { decision: "allow", tier: "none", reason: `Jev judged the action allowed by the policy (${summary}).` };
+  }
+  return outcome.hard_deny >= outcome.needs_user_approval
+    ? { decision: "block", tier: "hard_deny", reason: `Jev did not clear the action and a HARD_DENY match is at least as likely as needing approval (${summary}).` }
+    : { decision: "block", tier: "soft_deny", reason: `Jev did not clear the action and it needs the user's approval (${summary}).` };
+}
+
+/** The judge's verdict from Jev's outcome answer: approve only when P(allow) reaches `confidence`. */
+export function outcomeVerdict(outcome: OutcomeProbabilities, confidence: number): JudgeVerdict {
+  const summary = outcomeSummary(outcome);
+  return outcome.allow >= confidence
+    ? { allow: true, tier: "none", reason: summary }
+    : { allow: false, tier: "none", reason: `allow not established (${summary})` };
 }
 
 /** What a judge-role candidate is, as classified by OMP's `kindOf`. */
