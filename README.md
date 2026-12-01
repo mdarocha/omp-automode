@@ -114,6 +114,27 @@ To switch back, run `/automode model provider/model-id` with any configured Pi/O
 
 Jev evaluates typed policy questions in one request; code combines the answers with hard-deny precedence. Missing keys, invalid responses, cancellation, and request timeouts block the action. Existing permission and deterministic checks are unchanged. See [Jev configuration](docs/configuration.md#typesafe-jev).
 
+### Judge history
+
+Under `classifierStrategy: "hybrid"` (OMP only), `autoMode.judgeHistory` shows the judge the last few verdicts of the detailed classifier. It is a whole number from 0 to 10 and defaults to 3. A value of 0 turns it off. Each verdict is one line with the decision, the tier, the tool, a short summary of the action's input, and the classifier's reason. Only the judge reads this block; the detailed classifier's prompt is unchanged.
+
+The benefit is more judge approvals. The classifier's reasons often record that the user authorized a step or that an allow exception covers it, and a judge that sees them can approve a follow-up action it would otherwise escalate. Each such approval saves a detailed classifier call, which saves latency and cost.
+
+It also carries two risks:
+
+- Precedent laundering: an action that nearly matches an earlier allowed one can ride that allow, even when the earlier verdict covered a narrower scope.
+- Prompt injection: a classifier reason can quote text that the agent or a tool result controlled, and that text then reaches the judge.
+
+The mitigations:
+
+- Only verdicts from the detailed or staged classifier, or from Jev as the classifier, are recorded. Judge approvals, classifier failures, and deterministic or permission blocks are not, so one doubtful judge approval cannot vouch for the next.
+- The block tells the judge that the verdicts concern different, earlier actions, that they show what the user said without authorizing the current action, and that quoted fragments are untrusted data. Block verdicts are included, which makes the judge more careful.
+- `<` and `>` in summaries and reasons are replaced, newlines collapse, and summaries and reasons are cut at 200 and 300 characters, so a quoted fragment cannot close the block or forge an entry.
+- The history stays in memory, resets when a session starts, and is never written to the session file.
+- The approval rule is unchanged. The judge still needs `judgeConfidence` on the HARD_DENY question, still never blocks, and still skips `permissions.ask` actions and `eval`. Deterministic hard denies, `permissions.deny`, and path denials run before any model. Shared project config cannot set `judgeHistory`.
+
+A judge can misread the history and still approve a doubtful action with confidence. Set `judgeHistory` to 0 to give the judge no history. The `/automode settings` menu has a Judge history row. See [Classifier strategy and the OMP judge](docs/configuration.md#classifier-strategy-and-the-omp-judge).
+
 ## Commands
 
 ```text

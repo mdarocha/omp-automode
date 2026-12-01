@@ -55,6 +55,8 @@ export type AutoModeSettings = {
   classifierStrategy?: ClassifierStrategy;
   /** Probability a judge answer must reach on the safe side to approve an action (default 0.9). */
   judgeConfidence?: number;
+  /** How many of the detailed classifier's recent verdicts the judge sees, 0 to 10; 0 shows none (default 3). */
+  judgeHistory?: number;
   /** Override the fast-stage completion token budget (default 512). */
   fastClassifierMaxTokens?: number;
   /** Per-request timeout for classifier completions in milliseconds (default 20000). */
@@ -113,6 +115,7 @@ export type EffectiveConfig = {
   classifyReadOnlyTools: boolean;
   classifierStrategy: ClassifierStrategy;
   judgeConfidence: number;
+  judgeHistory: number;
   fastClassifierMaxTokens: number;
   classifierTimeoutMs: number;
   allowInsideWorkingDirectory: boolean;
@@ -294,10 +297,25 @@ export type ClassifierIo = {
   durationMs: number;
 };
 
+/** Which stage produced a verdict: the OMP judge, or the classifier (detailed, staged, or Jev). */
+export type ClassifySource = "judge" | "classifier";
+
 /** Classification decision plus resolved reasoning and the I/O that produced it (when available). */
 export type ClassifyResult = ClassificationDecision & {
+  /** Absent on results that no stage of this module produced; such a result is never recorded as precedent. */
+  source?: ClassifySource;
   reasoning?: ClassifierReasoningLog;
   io?: ClassifierIo;
+};
+
+/** One earlier verdict of the classifier, shown to the judge as evidence about a different action. */
+export type RecentVerdict = {
+  toolName: string;
+  /** The earlier action's input, shortened. */
+  summary: string;
+  decision: ClassificationDecision["decision"];
+  tier: ClassificationDecision["tier"];
+  reason: string;
 };
 
 export type SettingsSources = {
@@ -319,6 +337,7 @@ export type SettingId =
   | "classifierStrategy"
   | "classifierModel"
   | "judgeConfidence"
+  | "judgeHistory"
   | "classifierReasoningLevel"
   | "log.enabled"
   | "log.classifierIo";
@@ -338,6 +357,7 @@ export type SettingUpdate =
   | { key: "classifierStrategy"; value: ClassifierStrategy }
   | { key: "classifierModel"; value: string }
   | { key: "judgeConfidence"; value: number }
+  | { key: "judgeHistory"; value: number }
   | { key: "classifierReasoningLevel"; value: ClassifierReasoningLevel | undefined }
   | { key: "log.enabled"; value: boolean }
   | { key: "log.classifierIo"; value: boolean };
@@ -359,6 +379,8 @@ export type ClassifyHints = {
   notes?: string[];
   /** Skip the judge stage: the action was forced to review (`permissions.ask`) or is an `eval`. */
   skipJudge?: boolean;
+  /** The classifier's recent verdicts, newest last. Shown to the judge only, never to the detailed classifier. */
+  recentVerdicts?: readonly RecentVerdict[];
 };
 
 /** The auto-mode controls running in this process. Self-protection rules cover exactly these. */

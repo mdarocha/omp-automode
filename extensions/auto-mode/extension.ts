@@ -82,6 +82,7 @@ import {
   type Logger,
 } from "./log.ts";
 import { loadOmpBridge } from "./omp.ts";
+import { recentVerdictFrom } from "./judge.ts";
 import { automodeCompletions, type ModelChoice } from "./command-completions.ts";
 import { formatModelSpec, ROLE_SELECTOR_PREFIX } from "./model.ts";
 import { jevSelectorChoices } from "./model-selector.ts";
@@ -165,6 +166,7 @@ import type {
   DecisionKind,
   DenialRecord,
   EffectiveConfig,
+  RecentVerdict,
   SettingUpdate,
 } from "./types.ts";
 import { safeJson, truncateMiddle } from "./utils.ts";
@@ -399,6 +401,8 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
     let config: EffectiveConfig = loadResult.config;
     let configDiagnostics: string[] = loadResult.diagnostics;
     let state: AutoModeState = initialState();
+    /** The classifier's latest verdicts, newest last, for the judge. In memory only; never persisted. */
+    let recentVerdicts: RecentVerdict[] = [];
     let enabledOverride: EnabledOverride = {};
     let sessionRegistration: SessionRegistration | undefined;
     let loadedContext = "";
@@ -449,6 +453,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       const restored = restoreState(ctx);
       state = restored.state;
       pendingCreations.clear();
+      recentVerdicts = [];
       sessionRegistration?.unregister();
       sessionRegistration = registerSession(ctx, restored.enabledOverride);
       enabledOverride = sessionRegistration.enabledOverride;
@@ -1356,6 +1361,9 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
             // An accepted ask rule demands full classifier review, and eval
             // runs arbitrary code a probability cannot vouch for.
             skipJudge: askRequiresClassifier || event.toolName === EVAL_TOOL,
+            recentVerdicts: cfg.judgeHistory > 0
+              ? recentVerdicts.slice(-cfg.judgeHistory)
+              : undefined,
           },
           describeActiveControls(ctx.cwd, [globalConfig.activePath]),
         );
@@ -1365,6 +1373,14 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         updateUi(ctx);
       }
       logClassifierIo(decision, logCtx);
+      // A judge approval would let one doubtful approval vouch for the next, and
+      // a failure says nothing about what the user authorized.
+      if (cfg.judgeHistory > 0 && decision.source === "classifier" && !decision.failure) {
+        recentVerdicts = [
+          ...recentVerdicts.slice(Math.max(0, recentVerdicts.length - (cfg.judgeHistory - 1))),
+          recentVerdictFrom(event.toolName, safeJson(input, 800), decision),
+        ];
+      }
       if (decision.decision === "allow") {
         state.classifierAllowed += 1;
         if (bashAnalysis !== undefined && event.toolCallId) {

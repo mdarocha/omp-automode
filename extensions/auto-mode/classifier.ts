@@ -27,7 +27,7 @@ import {
 } from "./classifier-fallback.ts";
 import { formatModelSpec, jevModelId } from "./model.ts";
 import { loadOmpBridge } from "./omp.ts";
-import { runJudge } from "./judge.ts";
+import { formatRecentVerdicts, runJudge } from "./judge.ts";
 import { classifyWithJev } from "./jev.ts";
 import { formatSessionCreatedPaths } from "./provenance.ts";
 import { buildClassifierTranscript } from "./transcript.ts";
@@ -967,12 +967,15 @@ export const defaultClassifyAction: ClassifyAction = async (
   const bridge = await loadOmpBridge();
   const judgeAttempts: ClassifierIoAttempt[] = [];
   if (config.classifierStrategy === "hybrid" && !hints?.skipJudge && bridge) {
+    // Only the judge sees earlier verdicts; the detailed classifier's context stays the same.
+    const recentVerdicts = formatRecentVerdicts(hints?.recentVerdicts);
+    const judgeContext = recentVerdicts ? `${contextText}\n\n${recentVerdicts}` : contextText;
     const judged = await runJudge({
       bridge,
       ctx,
       config,
       systemPrompt,
-      contextText,
+      contextText: judgeContext,
       action,
     });
     judgeAttempts.push(judged.attempt);
@@ -984,7 +987,7 @@ export const defaultClassifyAction: ClassifyAction = async (
           reasoning: { mode: "server-default" },
           prompt: {
             system: systemPrompt,
-            context: contextText,
+            context: judgeContext,
             action,
             fastInstruction: "",
             detailedInstruction: "",
@@ -1068,6 +1071,7 @@ export const defaultClassifyAction: ClassifyAction = async (
     );
     return {
       ...decision,
+      source: "classifier",
       reasoning: completionPlan.reasoning,
       io: {
         model: formatModelSpec(model),

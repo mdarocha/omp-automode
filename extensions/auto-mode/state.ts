@@ -114,6 +114,9 @@ export function statusText(
         ? ` (judge confidence ${config.judgeConfidence})`
         : ""
     }`,
+    ...(config.classifierStrategy === "hybrid"
+      ? [`judge history: ${config.judgeHistory === 0 ? "off" : config.judgeHistory}`]
+      : []),
     `classifier reasoning: ${config.classifierReasoningLevel ?? "server default"}`,
     `checked actions: ${state.checkedActions}`,
     `blocked actions: ${state.blockedActions}`,

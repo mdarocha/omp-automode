@@ -24,6 +24,7 @@ test("writeGlobalSetting writes each editable setting and creates the file", () 
 			{ key: "classifierStrategy", value: "hybrid" },
 			{ key: "classifierModel", value: "@judge" },
 			{ key: "judgeConfidence", value: 0.75 },
+			{ key: "judgeHistory", value: 5 },
 			{ key: "classifierReasoningLevel", value: "high" },
 			{ key: "log.enabled", value: true },
 			{ key: "log.classifierIo", value: true },
@@ -37,6 +38,7 @@ test("writeGlobalSetting writes each editable setting and creates the file", () 
 				classifierStrategy: "hybrid",
 				classifierModel: "@judge",
 				judgeConfidence: 0.75,
+				judgeHistory: 5,
 				classifierReasoningLevel: "high",
 				log: { enabled: true, classifierIo: true },
 			},
@@ -94,6 +96,10 @@ test("writeGlobalSetting rejects invalid values and leaves the file untouched", 
 			{ key: "judgeConfidence", value: 1.01 },
 			{ key: "judgeConfidence", value: "0.9" },
 			{ key: "judgeConfidence", value: Number.NaN },
+			{ key: "judgeHistory", value: -1 },
+			{ key: "judgeHistory", value: 11 },
+			{ key: "judgeHistory", value: 2.5 },
+			{ key: "judgeHistory", value: "3" },
 			{ key: "classifierReasoningLevel", value: "extreme" },
 			{ key: "classifierModel", value: "smol" },
 			{ key: "classifierModel", value: undefined },
@@ -123,6 +129,16 @@ test("writeGlobalSetting accepts the confidence bounds 1 and just above 0.5", ()
 	});
 });
 
+test("writeGlobalSetting accepts the judge history bounds 0 and 10", () => {
+	withTempDir((dir) => {
+		const path = join(dir, "config.json");
+		writeGlobalSetting({ key: "judgeHistory", value: 0 }, path);
+		assert.equal(readJson(path).autoMode?.judgeHistory, 0);
+		writeGlobalSetting({ key: "judgeHistory", value: 10 }, path);
+		assert.equal(readJson(path).autoMode?.judgeHistory, 10);
+	});
+});
+
 test("writeGlobalSetting refuses a file whose autoMode or log section is not an object", () => {
 	withTempDir((dir) => {
 		const path = join(dir, "config.json");
@@ -146,7 +162,7 @@ test("provenance reports defaults when no source sets a value", () => {
 		for (const source of Object.values(result.provenance ?? {})) {
 			assert.deepEqual(source, { kind: "default" });
 		}
-		assert.equal(Object.keys(result.provenance ?? {}).length, 7);
+		assert.equal(Object.keys(result.provenance ?? {}).length, 8);
 	});
 });
 
@@ -165,7 +181,7 @@ test("provenance names the global file, the project-local file, and the inline J
 			},
 		}));
 		writeFileSync(localPath, JSON.stringify({
-			autoMode: { classifierStrategy: "hybrid", classifierModel: "@judge", log: { classifierIo: true } },
+			autoMode: { classifierStrategy: "hybrid", classifierModel: "@judge", judgeHistory: 6, log: { classifierIo: true } },
 		}));
 		const inline = { autoMode: { classifierModel: "test/inline", judgeConfidence: 0.95 } };
 
@@ -176,6 +192,7 @@ test("provenance names the global file, the project-local file, and the inline J
 			classifierStrategy: { kind: "project-local", path: localPath },
 			classifierModel: { kind: "inline" },
 			judgeConfidence: { kind: "inline" },
+			judgeHistory: { kind: "project-local", path: localPath },
 			classifierReasoningLevel: { kind: "default" },
 			"log.enabled": { kind: "global", path: globalPath },
 			"log.classifierIo": { kind: "project-local", path: localPath },
@@ -190,13 +207,15 @@ test("provenance ignores invalid values, which the merge also ignores", () => {
 	withTempDir((dir) => {
 		const globalPath = join(dir, "global.json");
 		writeFileSync(globalPath, JSON.stringify({ autoMode: { classifierStrategy: "detailed", enabled: false } }));
-		const inline = { autoMode: { classifierStrategy: "bogus", enabled: "no", judgeConfidence: 2 } };
+		const inline = { autoMode: { classifierStrategy: "bogus", enabled: "no", judgeConfidence: 2, judgeHistory: 11 } };
 
 		const result = withInline(inline, () => loadEffectiveConfigWithDiagnostics(dir, true, globalPath));
 
 		assert.deepEqual(result.provenance?.classifierStrategy, { kind: "global", path: globalPath });
 		assert.deepEqual(result.provenance?.enabled, { kind: "global", path: globalPath });
 		assert.deepEqual(result.provenance?.judgeConfidence, { kind: "default" });
+		assert.deepEqual(result.provenance?.judgeHistory, { kind: "default" });
+		assert.equal(result.config.judgeHistory, 3);
 		assert.equal(result.config.classifierStrategy, "detailed");
 	});
 });

@@ -40,8 +40,10 @@ import {
   CLASSIFIER_STRATEGIES,
   DEFAULT_CLASSIFIER_STRATEGY,
   DEFAULT_JUDGE_CONFIDENCE,
+  DEFAULT_JUDGE_HISTORY,
   isClassifierStrategy,
   isJudgeConfidence,
+  isJudgeHistory,
 } from "./strategy.ts";
 import {
   isMalformedToolPattern,
@@ -345,6 +347,7 @@ export function validateSettingsFile(
         "classifyReadOnlyTools",
         "classifierStrategy",
         "judgeConfidence",
+        "judgeHistory",
         "fastClassifierMaxTokens",
         "allowInsideWorkingDirectory",
         "headlessAsk",
@@ -420,6 +423,14 @@ export function validateSettingsFile(
       ) {
         diagnostics.push(
           `${source}: autoMode.judgeConfidence must be a number above 0.5 and at most 1`,
+        );
+      }
+      if (
+        hasOwn(autoMode, "judgeHistory") &&
+        !isJudgeHistory(autoMode.judgeHistory)
+      ) {
+        diagnostics.push(
+          `${source}: autoMode.judgeHistory must be an integer from 0 to 10`,
         );
       }
       if (
@@ -772,6 +783,9 @@ function applyAutoModeScalars(
     judgeConfidence: isJudgeConfidence(settings.judgeConfidence)
       ? settings.judgeConfidence
       : base.judgeConfidence,
+    judgeHistory: isJudgeHistory(settings.judgeHistory)
+      ? settings.judgeHistory
+      : base.judgeHistory,
     allowInsideWorkingDirectory:
       typeof settings.allowInsideWorkingDirectory === "boolean"
         ? settings.allowInsideWorkingDirectory
@@ -816,6 +830,7 @@ const SETTING_VALIDATORS: Record<SettingId, (value: unknown) => boolean> = {
   classifierStrategy: isClassifierStrategy,
   classifierModel: isValidClassifierModel,
   judgeConfidence: isJudgeConfidence,
+  judgeHistory: isJudgeHistory,
   classifierReasoningLevel: isClassifierReasoningLevel,
   "log.enabled": isBoolean,
   "log.classifierIo": isBoolean,
@@ -912,6 +927,7 @@ export function buildEffectiveConfigFromSources(
     classifyReadOnlyTools: DEFAULT_CLASSIFY_READ_ONLY_TOOLS,
     classifierStrategy: DEFAULT_CLASSIFIER_STRATEGY,
     judgeConfidence: DEFAULT_JUDGE_CONFIDENCE,
+    judgeHistory: DEFAULT_JUDGE_HISTORY,
     allowInsideWorkingDirectory: DEFAULT_ALLOW_INSIDE_WORKING_DIRECTORY,
     headlessAsk: DEFAULT_HEADLESS_ASK,
     deniedPaths: [...DEFAULT_DENIED_PATHS],

@@ -442,6 +442,8 @@ The judge stage asks OMP's `judge` role chain the four policy questions Jev uses
 
 The judge approves only when the safe-side probabilities reach `judgeConfidence`. Anything else, including errors and timeouts, escalates. It never blocks, and actions forced to review by `permissions.ask`, plus `eval`, skip it. See [Classifier strategy and the OMP judge](configuration.md#classifier-strategy-and-the-omp-judge).
 
+With `judgeHistory` above 0 (default 3), the judge's context also holds a `<recent-classifier-verdicts>` block with the classifier's last verdicts. Only classifier verdicts are recorded, never judge approvals, failures, or deterministic blocks, and the detailed classifier never sees the block.
+
 ## Classifier model resolution
 
 Pi-automode selects the classifier model in this order:

@@ -204,6 +204,7 @@ export async function classifyWithJev(
   }
   return {
     ...decision,
+    source: "classifier",
     reasoning,
     io: {
       model: config.classifierModel!, reasoning,

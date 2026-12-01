@@ -1,7 +1,7 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { CLASSIFIER_REASONING_LEVELS } from "./config.ts";
 import { CURRENT_OPTION_MARKER } from "./constants.ts";
-import { CLASSIFIER_STRATEGIES, isJudgeConfidence, JUDGE_ROLE } from "./strategy.ts";
+import { CLASSIFIER_STRATEGIES, isJudgeConfidence, isJudgeHistory, JUDGE_ROLE, MAX_JUDGE_HISTORY } from "./strategy.ts";
 import type {
   ClassifierReasoningLevel,
   ClassifierStrategy,
@@ -27,6 +27,7 @@ const SETTING_ORDER: readonly SettingId[] = [
   "classifierStrategy",
   "classifierModel",
   "judgeConfidence",
+  "judgeHistory",
   "classifierReasoningLevel",
   "log.enabled",
   "log.classifierIo",
@@ -37,6 +38,7 @@ export const SETTING_LABELS: Record<SettingId, string> = {
   classifierStrategy: "classifier strategy",
   classifierModel: "classifier model",
   judgeConfidence: "judge confidence",
+  judgeHistory: "judge history",
   classifierReasoningLevel: "classifier reasoning level",
   "log.enabled": "decision log",
   "log.classifierIo": "classifier I/O log",
@@ -47,6 +49,7 @@ const SETTING_READERS: Record<SettingId, (config: EffectiveConfig) => SettingVal
   classifierStrategy: (config) => config.classifierStrategy,
   classifierModel: (config) => config.classifierModel,
   judgeConfidence: (config) => config.judgeConfidence,
+  judgeHistory: (config) => config.judgeHistory,
   classifierReasoningLevel: (config) => config.classifierReasoningLevel,
   "log.enabled": (config) => config.log.enabled,
   "log.classifierIo": (config) => config.log.classifierIo,
@@ -259,6 +262,26 @@ async function editJudgeConfidence(host: SettingsMenuHost): Promise<void> {
   await host.save({ key: "judgeConfidence", value });
 }
 
+async function editJudgeHistory(host: SettingsMenuHost): Promise<void> {
+  const current = host.snapshot().config.judgeHistory;
+  const answer = (await host.ctx.ui.input(
+    `Judge history: classifier verdicts shown to the judge, 0 to ${MAX_JUDGE_HISTORY} (now ${current})`,
+    String(current),
+  ))?.trim();
+  if (!answer) {
+    return;
+  }
+  const value = Number(answer);
+  if (!isJudgeHistory(value)) {
+    host.ctx.ui.notify(
+      `Judge history must be a whole number from 0 to ${MAX_JUDGE_HISTORY}, not "${answer}"`,
+      "error",
+    );
+    return;
+  }
+  await host.save({ key: "judgeHistory", value });
+}
+
 /** Loop over the settings list until the user picks Done or dismisses it. */
 export async function runSettingsMenu(host: SettingsMenuHost): Promise<void> {
   for (;;) {
@@ -278,6 +301,10 @@ export async function runSettingsMenu(host: SettingsMenuHost): Promise<void> {
       {
         text: await settingText(host, "judgeConfidence"),
         run: () => editJudgeConfidence(host),
+      },
+      {
+        text: await settingText(host, "judgeHistory"),
+        run: () => editJudgeHistory(host),
       },
       ...(host.hasJudge
         ? [{

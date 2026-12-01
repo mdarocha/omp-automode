@@ -64,6 +64,8 @@ function applyUpdate(config: EffectiveConfig, update: SettingUpdate): EffectiveC
 			return { ...config, classifierModel: update.value };
 		case "judgeConfidence":
 			return { ...config, judgeConfidence: update.value };
+		case "judgeHistory":
+			return { ...config, judgeHistory: update.value };
 		case "classifierReasoningLevel":
 			return { ...config, classifierReasoningLevel: update.value };
 		case "log.enabled":
@@ -158,11 +160,12 @@ test("the settings menu saves every setting through the writer", async () => {
 			"Enabled", "off",
 			"Classifier strategy", "hybrid",
 			"Judge confidence",
+			"Judge history",
 			"Classifier reasoning level", "high",
 			"Decision log", "on",
 			"Classifier I/O log", "on",
 		],
-		inputs: ["0.8"],
+		inputs: ["0.8", "5"],
 	});
 
 	await h.run("settings");
@@ -171,6 +174,7 @@ test("the settings menu saves every setting through the writer", async () => {
 		{ key: "enabled", value: false },
 		{ key: "classifierStrategy", value: "hybrid" },
 		{ key: "judgeConfidence", value: 0.8 },
+		{ key: "judgeHistory", value: 5 },
 		{ key: "classifierReasoningLevel", value: "high" },
 		{ key: "log.enabled", value: true },
 		{ key: "log.classifierIo", value: true },
@@ -180,6 +184,7 @@ test("the settings menu saves every setting through the writer", async () => {
 		"Classifier strategy: hybrid",
 		"Classifier model: current session model",
 		"Judge confidence: 0.8",
+		"Judge history: 5",
 		"Classifier reasoning level: high",
 		"Decision log: on",
 		"Classifier I/O log: on",
@@ -230,6 +235,25 @@ test("the judge confidence prompt rejects values outside (0.5, 1] and ignores an
 	assert.equal(h.inputCalls[0]!.placeholder, "0.9");
 });
 
+test("the judge history prompt accepts whole numbers from 0 to 10 and ignores an empty answer", async () => {
+	const saved: SettingUpdate[] = [];
+	const h = await createHarness(memoryStore(saved), {
+		answers: ["Judge history", "Judge history", "Judge history", "Judge history", "Judge history", "Judge history"],
+		inputs: ["11", "2.5", "many", "  ", "0", "10"],
+	});
+
+	await h.run("settings");
+
+	assert.deepEqual(saved, [{ key: "judgeHistory", value: 0 }, { key: "judgeHistory", value: 10 }]);
+	const errors = h.ctx.notifications.filter(({ type }) => type === "error").map(({ message }) => message);
+	assert.deepEqual(errors, [
+		'Judge history must be a whole number from 0 to 10, not "11"',
+		'Judge history must be a whole number from 0 to 10, not "2.5"',
+		'Judge history must be a whole number from 0 to 10, not "many"',
+	]);
+	assert.equal(h.inputCalls[0]!.placeholder, "3");
+});
+
 test("a blocked global config refuses settings changes and says why", async () => {
 	const saved: SettingUpdate[] = [];
 	const h = await createHarness({
@@ -270,6 +294,7 @@ test("the settings menu shows where each effective value comes from", async () =
 			"Classifier strategy: detailed [global file]",
 			"Classifier model: current session model [default]",
 			"Judge confidence: 0.8 [project-local file]",
+			"Judge history: 3 [default]",
 			"Classifier reasoning level: unset (provider default) [default]",
 			"Decision log: on [PI_AUTOMODE_SETTINGS_JSON]",
 			"Classifier I/O log: off [default]",
@@ -352,7 +377,7 @@ test("saving a setting nothing overrides reports plain success and keeps unrelat
 			message: "pi-automode decision log saved globally: on",
 			type: "info",
 		});
-		assert.equal(h.lastMenu()[5], "Decision log: on [global file]");
+		assert.equal(h.lastMenu()[6], "Decision log: on [global file]");
 	}));
 });
 
@@ -368,6 +393,7 @@ test("under OMP the menu shows the resolved classifier and a judge-model note", 
 		"Classifier strategy: staged",
 		"Classifier model: @smol (default) → anthropic/claude-haiku-5-5",
 		"Judge confidence: 0.9",
+		"Judge history: 3",
 		"Judge model: set in OMP (model role judge), not here",
 		"Classifier reasoning level: unset (provider default)",
 		"Decision log: off",

@@ -9,6 +9,10 @@ export const CLASSIFIER_STRATEGIES: readonly ClassifierStrategy[] = [
 export const DEFAULT_CLASSIFIER_STRATEGY: ClassifierStrategy = "staged";
 /** Probability a judge answer must reach on the safe side before it can approve an action. */
 export const DEFAULT_JUDGE_CONFIDENCE = 0.9;
+/** How many recent classifier verdicts the judge sees by default. */
+export const DEFAULT_JUDGE_HISTORY = 3;
+/** The most recent classifier verdicts `judgeHistory` can show the judge. */
+export const MAX_JUDGE_HISTORY = 10;
 /** The omp model role whose chain answers judge questions. */
 export const JUDGE_ROLE = "judge";
 
@@ -20,6 +24,11 @@ export function isClassifierStrategy(value: unknown): value is ClassifierStrateg
 /** A probability in (0.5, 1]: at or below 0.5 a "safe" answer would not be the likelier one. */
 export function isJudgeConfidence(value: unknown): value is number {
   return typeof value === "number" && value > 0.5 && value <= 1;
+}
+
+/** A whole number from 0 (show the judge nothing) to {@link MAX_JUDGE_HISTORY}. */
+export function isJudgeHistory(value: unknown): value is number {
+  return Number.isInteger(value) && Number(value) >= 0 && Number(value) <= MAX_JUDGE_HISTORY;
 }
 
 /** The four policy questions a judge answers, as the probability that each is "yes". */
