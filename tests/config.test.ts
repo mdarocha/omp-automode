@@ -1116,7 +1116,7 @@ test("/automode model switches between Jev and registry models and requires a Je
 			notification: ctx.notifications.at(-1),
 		}, {
 			model: "test/classifier",
-			notification: { message: "Set TYPESAFE_API_KEY before selecting Jev.", type: "error" },
+			notification: { message: "Set TYPESAFE_API_KEY, or under OMP log in to OpenRouter or TypeSafe, before selecting Jev.", type: "error" },
 		});
 		process.env.TYPESAFE_API_KEY = "test-jev-key";
 		await fake.commands.get("automode")!.handler("model typesafe/jev-1.14.0", ctx);

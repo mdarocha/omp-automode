@@ -47,7 +47,7 @@ Observability: typed classifier failures, more decision-log fields (`durationMs`
 
 ### Changes in royce-mathew/omp-automode compared with czottmann/pi-automode
 
-- Optional native TypeSafe Jev classification (`classifierModel: "typesafe/jev-latest"`).
+- Optional native TypeSafe Jev classification (`classifierModel: "typesafe/jev-latest"`), with a TypeSafe key or, under OMP, through OpenRouter.
 - OMP marketplace catalog and runtime extension manifest.
 - Answers from OMP's built-in `ask` tool count as authorization evidence.
 - Transcript evidence serialized as JSONL with explicit provenance, human evidence budgets, and worker authorization from ancestor sessions.
@@ -106,13 +106,15 @@ For Jev, set `TYPESAFE_API_KEY` in the environment before starting OMP or Pi, th
 /automode model typesafe/jev-latest
 ```
 
-Use a pinned version such as `typesafe/jev-1.14.0` if needed. Jev appears in the interactive `/automode model` prompt when the key is present. It uses TypeSafe's native [System One API](https://docs.typesafe.ai/api), not a chat-completions endpoint, and needs no Pi provider registration.
+Use a pinned version such as `typesafe/jev-1.14.0` if needed. Jev appears in the interactive `/automode model` prompt when the key is present or, under OMP, when OMP's judge chain can reach Jev. It uses TypeSafe's native [System One API](https://docs.typesafe.ai/api), not a chat-completions endpoint, and needs no Pi provider registration.
+
+Under OMP, Jev also works without a TypeSafe key if OMP is logged in to OpenRouter. OMP's default `judge` role chain tries `typesafe/jev-1.14.0` and then `openrouter/typesafe/jev-1.14`. The hybrid judge stage already uses that chain. With `classifierModel` set to a `typesafe/jev-*` value and no `TYPESAFE_API_KEY`, pi-automode puts the same four questions to the chain and the decision log names the model that answered, such as `openrouter/typesafe/jev-1.14-20261014`. When `TYPESAFE_API_KEY` is set, the request still goes directly to TypeSafe. See [Jev through OpenRouter](docs/configuration.md#jev-through-openrouter).
 
 To switch back, run `/automode model provider/model-id` with any configured Pi/OMP model. Under OMP you can also pass a model role such as `/automode model @smol` or `/automode model @judge`; the classifier then uses that role's model and its fallbacks. Without an argument, `/automode model` under OMP lists the model roles and opens OMP's native model picker from its `Browse all models…` entry; under Pi it shows Pi's model list. If `classifierModel` is omitted from configuration, OMP uses `@smol` and Pi uses the current session model. Jev is never selected merely because its key exists.
 
 `/automode settings` opens a menu for the main classifier and logging settings and shows where each value comes from. See [Settings menu](docs/configuration.md#settings-menu).
 
-Jev evaluates typed policy questions in one request; code combines the answers with hard-deny precedence. Missing keys, invalid responses, cancellation, and request timeouts block the action. Existing permission and deterministic checks are unchanged. See [Jev configuration](docs/configuration.md#typesafe-jev).
+Jev evaluates typed policy questions in one request; code combines the answers with hard-deny precedence. Missing credentials, invalid responses, cancellation, and request timeouts block the action. Existing permission and deterministic checks are unchanged. See [Jev configuration](docs/configuration.md#typesafe-jev).
 
 ## Commands
 
