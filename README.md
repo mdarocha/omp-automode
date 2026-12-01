@@ -24,7 +24,7 @@ OMP support:
 - `/automode settings` menu and a model list for `/automode model`.
 - Classifier strategies (`staged`, `detailed`, `hybrid`), where `hybrid` lets a calibrated judge approve clear cases quickly.
 - `permissions.ask` in subagents asks the main session's UI (`headlessAsk`).
-- Agent Hub entry per session, a compact status segment, `/tan` clones, and subagents following `/automode on|off`.
+- Optional Agent Hub entry per session (`agentHub`), a compact status segment, `/tan` clones, and subagents following `/automode on|off`.
 - `eval` cells are scanned for embedded shell commands.
 
 Fewer false positives:
@@ -190,7 +190,7 @@ OMP strips colors from statuses shown in the bar, so the text carries all of the
 
 ## Agent Hub (OMP)
 
-On OMP, each session adds a read-only entry named `<agent>-automode` to the Agent Hub (`/hub`, then `1` for the agent roster): `main-automode` for the main agent and `<spawn id>-automode` for each subagent. While a classifier call is pending the entry shows `running` and the action being checked. Afterwards it shows `parked` with the latest allow or block decision. The entry is an advisor, so OMP does not list it as a peer or count it in the running-subagent badge, and revive and kill are disabled for it. It is removed when the session shuts down.
+Off by default. Set `autoMode.agentHub` to `true` (default `false`) and, on OMP, each session adds a read-only entry named `<agent>-automode` to the Agent Hub (`/hub`, then `1` for the agent roster): `main-automode` for the main agent and `<spawn id>-automode` for each subagent. While a classifier call is pending the entry shows `running` and the action being checked. Afterwards it shows `parked` with the latest allow or block decision. The entry is an advisor, so OMP does not list it as a peer or count it in the running-subagent badge, and revive and kill are disabled for it. It is removed when the session shuts down.
 
 ## Docs
 

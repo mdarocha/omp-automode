@@ -20,6 +20,7 @@ import {
   DEFAULT_ENVIRONMENT,
   DEFAULT_FAST_CLASSIFIER_MAX_TOKENS,
   DEFAULT_HARD_DENY,
+  DEFAULT_AGENT_HUB,
   DEFAULT_HEADLESS_ASK,
   DEFAULT_LOG_CONFIG,
   DEFAULT_MAX_TOOL_TRANSCRIPT_TOKENS,
@@ -348,6 +349,7 @@ export function validateSettingsFile(
         "fastClassifierMaxTokens",
         "allowInsideWorkingDirectory",
         "headlessAsk",
+        "agentHub",
         "deniedPaths",
         "allowReadOnlyBash",
         "readOnlyRoots",
@@ -438,6 +440,12 @@ export function validateSettingsFile(
         diagnostics.push(
           `${source}: autoMode.allowInsideWorkingDirectory must be a boolean`,
         );
+      }
+      if (
+        hasOwn(autoMode, "agentHub") &&
+        typeof autoMode.agentHub !== "boolean"
+      ) {
+        diagnostics.push(`${source}: autoMode.agentHub must be a boolean`);
       }
       if (
         hasOwn(autoMode, "headlessAsk") &&
@@ -779,6 +787,9 @@ function applyAutoModeScalars(
     headlessAsk: isHeadlessAskMode(settings.headlessAsk)
       ? settings.headlessAsk
       : base.headlessAsk,
+    agentHub: typeof settings.agentHub === "boolean"
+      ? settings.agentHub
+      : base.agentHub,
     allowReadOnlyBash: typeof settings.allowReadOnlyBash === "boolean"
       ? settings.allowReadOnlyBash
       : base.allowReadOnlyBash,
@@ -914,6 +925,7 @@ export function buildEffectiveConfigFromSources(
     judgeConfidence: DEFAULT_JUDGE_CONFIDENCE,
     allowInsideWorkingDirectory: DEFAULT_ALLOW_INSIDE_WORKING_DIRECTORY,
     headlessAsk: DEFAULT_HEADLESS_ASK,
+    agentHub: DEFAULT_AGENT_HUB,
     deniedPaths: [...DEFAULT_DENIED_PATHS],
     allowReadOnlyBash: DEFAULT_ALLOW_READ_ONLY_BASH,
     readOnlyRoots: [...DEFAULT_READ_ONLY_ROOTS],
