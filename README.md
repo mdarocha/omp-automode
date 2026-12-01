@@ -20,9 +20,9 @@ OMP support:
 
 - OMP 19 support: tools that OMP runs as Bash commands (`lsp`, `github`, …) are reviewed once, through their Bash call.
 - Config in OMP's own directory (`<agentDir>/automode/config.json`, `.omp/automode*.json`), with profiles and `PI_CONFIG_DIR` honoured, and `.omp` safety-control paths.
-- `classifierModel` accepts OMP model roles such as `@smol`, and falls back along the role's chain when a model fails.
+- `classifierModel` accepts OMP model roles such as `@smol`, and falls back along the role's chain when a model fails. The chain follows your `retry.fallbackChains`, including keys such as `anthropic/*`.
 - `/automode settings` menu and a model list for `/automode model`.
-- Classifier strategies (`staged`, `detailed`, `hybrid`), where `hybrid` lets a calibrated judge approve clear cases quickly.
+- Classifier strategies (`hybrid` by default, `staged`, `detailed`), where `hybrid` lets a calibrated judge approve clear cases quickly and behaves as `detailed` under Pi.
 - `permissions.ask` in subagents asks the main session's UI (`headlessAsk`).
 - Optional Agent Hub entry per session (`agentHub`), a compact status segment, `/tan` clones, and subagents following `/automode on|off`.
 - `eval` cells are scanned for embedded shell commands.
@@ -36,6 +36,7 @@ Fewer false positives:
 - Source checkouts of this extension, and files under `~/.omp/wt`, are not treated as active controls. Self-protection targets the copy that is actually loaded.
 - The classifier sees which paths the session created itself.
 - A classifier soft denial can ask you instead of blocking, and remembers your answer for the session (`softDenyAction`).
+- The built-in rule against fabricated public content no longer blocks the agent's own statements about checks it ran, which the classifier cannot verify from the transcript.
 
 Bypasses closed:
 
@@ -43,6 +44,11 @@ Bypasses closed:
 - Read-only `git` could run programs set in the repository config.
 - Project instructions could forge transcript evidence for the classifier.
 - Hard-deny checks read every file target of OMP's multi-file edits.
+
+Stricter defaults:
+
+- Built-in `deniedPaths` for the credential stores of common tools (SSH, GnuPG, AWS, browser profiles, the desktop keyring), so file tools cannot read them.
+- Built-in `hard_deny` rules for GitHub repository settings changes, reading the desktop keyring, and printing authentication tokens. Built-in `soft_deny` rules for merges and releases the user did not ask for.
 
 Observability: typed classifier failures, more decision-log fields (`durationMs`, `stage`, `agent`, `errorKind`), and a richer `automode_inspect` status.
 
@@ -224,7 +230,7 @@ A `permissions.allow` rule intentionally skips classifier policy, including clas
 
 Set `classifyReadOnlyTools: true` (default `false`) to route read-only tools through the classifier. This configuration value increases model calls, latency, and session cost.
 
-Pi-automode blocks a `deniedPaths` match before classifier review or an allow tier. Thus, file tools cannot send matching secret or system paths to the model.
+Pi-automode blocks a `deniedPaths` match before classifier review or an allow tier. Thus, file tools cannot send matching secret or system paths to the model. The default list covers the credential stores of common tools, browsers, mail clients, and the desktop keyring (see [Defaults](docs/defaults.md#deniedpaths)).
 
 The list does not govern `bash`. The classifier and deterministic hard-deny checks govern shell access to these paths.
 

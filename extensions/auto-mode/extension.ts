@@ -70,8 +70,9 @@ import {
 import {
   AUTO_MODE_GUIDANCE,
   DEFAULT_ALLOW,
-  DEFAULT_ENVIRONMENT,
+  DEFAULT_DENIED_PATHS,
   DEFAULT_HARD_DENY,
+  defaultEnvironment,
   DEFAULT_PROTECTED_PATHS,
   DEFAULT_SOFT_DENY,
   EVAL_TOOL,
@@ -442,6 +443,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           projectTrusted,
           globalConfig.activePath,
           locations.projectConfigDirs,
+          locations.runtime,
         );
       return globalConfig.diagnostic
         ? {
@@ -706,9 +708,10 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       }
       if (action === "defaults") {
         return {
-          environment: DEFAULT_ENVIRONMENT,
+          environment: defaultEnvironment(locations.runtime),
           allow: DEFAULT_ALLOW,
           protectedPaths: DEFAULT_PROTECTED_PATHS,
+          deniedPaths: DEFAULT_DENIED_PATHS,
           soft_deny: DEFAULT_SOFT_DENY,
           hard_deny: DEFAULT_HARD_DENY,
         };
@@ -1814,9 +1817,10 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         ctx.ui.notify(
           safeJson(
             {
-              environment: DEFAULT_ENVIRONMENT,
+              environment: defaultEnvironment(locations.runtime),
               allow: DEFAULT_ALLOW,
               protectedPaths: DEFAULT_PROTECTED_PATHS,
+              deniedPaths: DEFAULT_DENIED_PATHS,
               soft_deny: DEFAULT_SOFT_DENY,
               hard_deny: DEFAULT_HARD_DENY,
             },

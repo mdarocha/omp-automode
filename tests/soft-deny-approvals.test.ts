@@ -28,7 +28,7 @@ import {
 	type ClassifyResult,
 	type EffectiveConfig,
 } from "../extensions/auto-mode.ts";
-import { baseConfig, createFakeCtx, createFakePi } from "./test-helpers.ts";
+import { baseConfig, createFakeCtx, createFakePi, outcomeResponse } from "./test-helpers.ts";
 
 const SCOPE = "force-push branch feature/x of github.com/acme/api";
 const REASON = "git push to feature/x is outside the authorized scope";
@@ -845,16 +845,9 @@ function configureJev(t: TestContext): void {
 	});
 }
 
-function jevResponse(choices: string[]) {
-	const answers = Object.fromEntries(["hard_deny", "soft_deny", "allow_exception", "direct_authorization"].map((key, i) => [key, {
-		type: "choice", choice: choices[i], probabilities: { yes: choices[i] === "yes" ? 0.99 : 0.01, no: choices[i] === "no" ? 0.99 : 0.01 }, confidence: 0.98,
-	}]));
-	return { model: "jev-1.13.0", answers, usage: { input_tokens: 500, output_tokens: 40 } };
-}
-
 test("a Jev soft denial asks to be approved, without a scope of its own", async (t) => {
 	configureJev(t);
-	t.mock.method(globalThis, "fetch", async () => Response.json(jevResponse(["no", "yes", "no", "no"])));
+	t.mock.method(globalThis, "fetch", async () => Response.json(outcomeResponse({ needs_user_approval: 0.9, hard_deny: 0.02, allow: 0.08 })));
 
 	const result = await defaultClassifyAction(
 		createFakeCtx() as never,
@@ -870,10 +863,14 @@ test("a Jev soft denial asks to be approved, without a scope of its own", async 
 
 test("Jev allow and hard_deny verdicts carry no ask flag", async (t) => {
 	configureJev(t);
-	for (const choices of [["no", "no", "no", "no"], ["yes", "yes", "no", "no"], ["no", "yes", "yes", "no"]]) {
-		t.mock.method(globalThis, "fetch", async () => Response.json(jevResponse(choices)));
+	for (const probabilities of [
+		{ needs_user_approval: 0.02, hard_deny: 0.01, allow: 0.97 },
+		{ needs_user_approval: 0.1, hard_deny: 0.85, allow: 0.05 },
+	]) {
+		t.mock.method(globalThis, "fetch", async () => Response.json(outcomeResponse(probabilities)));
 		const result = await defaultClassifyAction(createFakeCtx() as never, baseConfig({ classifierModel: "typesafe/jev-1.14.0" }), "{}", "");
-		assert.equal(result.askUser, undefined, choices.join());
+		assert.equal(result.failure, undefined, JSON.stringify(probabilities));
+		assert.equal(result.askUser, undefined, JSON.stringify(probabilities));
 	}
 });
 
@@ -882,7 +879,7 @@ test("the answers block reaches Jev's context after the transcript", async (t) =
 	let state: { context: string } | undefined;
 	t.mock.method(globalThis, "fetch", async (_url: string, options: RequestInit) => {
 		state = JSON.parse(String(options.body)).state;
-		return Response.json(jevResponse(["no", "no", "no", "no"]));
+		return Response.json(outcomeResponse({ needs_user_approval: 0.02, hard_deny: 0.01, allow: 0.97 }));
 	});
 
 	await defaultClassifyAction(

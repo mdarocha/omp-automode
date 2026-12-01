@@ -5,8 +5,11 @@ export const CLASSIFIER_STRATEGIES: readonly ClassifierStrategy[] = [
   "detailed",
   "hybrid",
 ];
-/** The one-token gate then the detailed review: the behaviour before strategies existed. */
-export const DEFAULT_CLASSIFIER_STRATEGY: ClassifierStrategy = "staged";
+/**
+ * The OMP judge first, then the detailed review. Without OMP there is no judge
+ * and this behaves as `detailed`.
+ */
+export const DEFAULT_CLASSIFIER_STRATEGY: ClassifierStrategy = "hybrid";
 /** Probability a judge answer must reach on the safe side before it can approve an action. */
 export const DEFAULT_JUDGE_CONFIDENCE = 0.9;
 /** The omp model role whose chain answers judge questions. */
@@ -102,7 +105,7 @@ export function outcomeDecision(outcome: OutcomeProbabilities): ClassificationDe
   }
   return outcome.hard_deny >= outcome.needs_user_approval
     ? { decision: "block", tier: "hard_deny", reason: `Jev did not clear the action and a HARD_DENY match is at least as likely as needing approval (${summary}).` }
-    : { decision: "block", tier: "soft_deny", reason: `Jev did not clear the action and it needs the user's approval (${summary}).` };
+    : { decision: "block", tier: "soft_deny", askUser: true, reason: `Jev did not clear the action and it needs the user's approval (${summary}).` };
 }
 
 /** The judge's verdict from Jev's outcome answer: approve only when P(allow) reaches `confidence`. */

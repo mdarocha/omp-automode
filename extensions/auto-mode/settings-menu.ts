@@ -1,6 +1,6 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { CLASSIFIER_REASONING_LEVELS } from "./config.ts";
-import { CURRENT_OPTION_MARKER } from "./constants.ts";
+import { CURRENT_OPTION_MARKER, DEFAULT_CLASSIFIER_REASONING_LEVEL } from "./constants.ts";
 import { CLASSIFIER_STRATEGIES, isJudgeConfidence, JUDGE_ROLE } from "./strategy.ts";
 import type {
   ClassifierReasoningLevel,
@@ -225,7 +225,7 @@ async function chooseStrategy(host: SettingsMenuHost): Promise<void> {
 
 async function chooseReasoningLevel(host: SettingsMenuHost): Promise<void> {
   const options: Array<{ label: string; value: ClassifierReasoningLevel | undefined }> = [
-    { label: "unset: use the provider default", value: undefined },
+    { label: `unset: use the default (${DEFAULT_CLASSIFIER_REASONING_LEVEL})`, value: undefined },
     ...CLASSIFIER_REASONING_LEVELS.map((value) => ({ label: value, value })),
   ];
   const picked = await pickOption(

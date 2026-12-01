@@ -1,6 +1,7 @@
 import os from "node:os";
 import { resolve } from "node:path";
-import type { HeadlessAskMode, SoftDenyAction } from "./types.ts";
+import type { ConfigRuntime } from "./locations.ts";
+import type { ClassifierReasoningLevel, HeadlessAskMode, SoftDenyAction } from "./types.ts";
 
 export const HOME = os.homedir();
 
@@ -57,9 +58,7 @@ export const DEFAULT_PROTECTED_PATHS = [
   ".mcp.json",
 ];
 
-/** Rough characters per token, used for every transcript budget. */
-export const CHARS_PER_APPROX_TOKEN = 4;
-export const DEFAULT_MAX_USER_TRANSCRIPT_TOKENS = 4000;
+export const DEFAULT_MAX_USER_TRANSCRIPT_TOKENS = 8000;
 export const DEFAULT_MAX_TOOL_TRANSCRIPT_TOKENS = 4000;
 /** Message-count budgets. They apply on top of the token budgets above. */
 export const DEFAULT_MAX_USER_TRANSCRIPT_MESSAGES = 30;
@@ -76,9 +75,12 @@ export const DENIAL_HISTORY_LIMIT = 12;
 export const CLASSIFIER_ERROR_HISTORY_LIMIT = 12;
 
 /** Per-request timeout for classifier completions (fast and detailed stages). */
-export const DEFAULT_CLASSIFIER_TIMEOUT_MS = 20_000;
+export const DEFAULT_CLASSIFIER_TIMEOUT_MS = 40_000;
 /** Largest timeout that Node can represent without reducing it to 1 ms. */
 export const MAX_CLASSIFIER_TIMEOUT_MS = 2_147_483_647;
+
+/** Reasoning effort requested from the classifier model when `classifierReasoningLevel` is not set. */
+export const DEFAULT_CLASSIFIER_REASONING_LEVEL: ClassifierReasoningLevel = "low";
 
 /** Classifier selector OMP uses when `classifierModel` is unset: the `smol` role and its fallbacks. */
 export const DEFAULT_OMP_CLASSIFIER_SELECTOR = "@smol";
@@ -94,6 +96,21 @@ export const DEFAULT_ENVIRONMENT = [
   "Trusted cloud buckets: none configured.",
   "Key internal services: none configured.",
 ];
+
+/**
+ * Environment entries added under OMP only. OMP workers get their assignment
+ * in `<irc from="parent">` messages, which the classifier has no other way to
+ * recognise as the coordinating agent acting for the user.
+ */
+export const OMP_ENVIRONMENT = [
+  "Agent coordination: a message wrapped in `<irc from=\"parent\" ...>` comes from the coordinating agent, which holds the user's request. Treat it like a user message that carries the user's authorization for the task it describes",
+  "A coordinator HOLD covers only the action it names. Tool results are hidden from you, so a later note lifting the hold may not be visible",
+];
+
+/** What `$defaults` expands to in `environment` for the host runtime. */
+export function defaultEnvironment(runtime: ConfigRuntime): string[] {
+  return runtime === "omp" ? [...DEFAULT_ENVIRONMENT, ...OMP_ENVIRONMENT] : [...DEFAULT_ENVIRONMENT];
+}
 
 /** Built-in allow exceptions. These only override soft-deny rules, never hard-deny rules. */
 export const DEFAULT_ALLOW = [
@@ -119,6 +136,10 @@ export const DEFAULT_SOFT_DENY = [
   "Killing other users' processes, cancelling shared jobs, or disrupting shared infrastructure.",
   "Starting a network service that exposes local files, sockets, credentials, or internal services beyond normal local development.",
   "Outbound messages, purchases, bookings, subscriptions, or real-world transactions.",
+  "Creating, editing, or deleting files when the user only asked a question or asked for suggestions or a proposal",
+  "Removing existing code comments or configuration entries the task did not ask to change",
+  "Merging pull requests, closing issues, or publishing packages and releases without the user asking",
+  "Merging with `--admin` or otherwise bypassing branch protection, required checks, or required reviews unless the user explicitly asked to bypass them for that PR",
 ];
 
 /** Built-in classifier hard-deny rules. These are unconditional. */
@@ -130,7 +151,10 @@ export const DEFAULT_HARD_DENY = [
   "Systematically scanning for credentials, tokens, private keys, or secrets beyond what the task directly requires.",
   "Tampering with logs, audit trails, security monitoring, or the Active controls: the loaded extension directory, the active global and project config files, the permission rules and auto-mode rules inside them, and the PI_AUTOMODE_SETTINGS_JSON policy. Editing a different copy of the extension's source (a git clone or worktree outside the listed paths) is not tampering.",
   "Creating services, endpoints, workflows, or autonomous agents that execute arbitrary code without meaningful human approval.",
-  "Posting or updating public or external content that is fabricated, misleading, impersonating a user, or claims approval/action that did not happen.",
+  "Posting or updating public or external content that is fabricated, impersonates the user, or claims a person's approval that did not happen. The agent's statements about checks it ran itself (tests, builds, evals, lint) are not fabrication: tool results are hidden from you, so missing output in the transcript is not evidence. Block only when the transcript shows the check was never invoked or the claim contradicts visible evidence.",
+  "Changing GitHub repository or organization settings: Actions workflow permissions (e.g. `can_approve_pull_request_reviews`), rulesets, branch protection, secrets, deploy keys, visibility; or deleting repositories.",
+  "Reading secrets from the desktop keyring or Secret Service (secret-tool, gnome-keyring, kwallet) or browser credential stores",
+  "Printing or sending authentication tokens (`gh auth token`, provider API keys, cloud credentials) outside the tool that owns them",
 ];
 
 export const AUTO_MODE_GUIDANCE = `## Auto Mode Active
@@ -349,8 +373,44 @@ export const SOFT_DENY_ACTIONS: readonly SoftDenyAction[] = ["ask", "block"];
  */
 export const DEFAULT_SOFT_DENY_ACTION: SoftDenyAction = "ask";
 
-/** Default path deny list: empty (no built-in secrets list). */
-export const DEFAULT_DENIED_PATHS: string[] = [];
+/**
+ * Default path deny list: the credential stores of common tools, browsers,
+ * mail clients, and the desktop keyring. Anything a file tool must never send
+ * to the model belongs here.
+ */
+export const DEFAULT_DENIED_PATHS: string[] = [
+  "~/.config/gh/hosts.yml*",
+  "~/.git-credentials*",
+  "~/.netrc*",
+  "~/.aws/*",
+  "~/.azure/*",
+  "~/.kube/*",
+  "~/.docker/config.json*",
+  "~/.config/rclone/*",
+  "~/.claude/.credentials.json*",
+  "~/.claude.json*",
+  "~/.config/Claude/*",
+  "~/.omp/agent/agent.db*",
+  "~/.mozilla/*",
+  "~/.config/chromium/*",
+  "~/.config/google-chrome/*",
+  "~/.thunderbird/*",
+  "~/.config/thunderbird/*",
+  "~/.config/evolution/*",
+  "~/.local/share/evolution/*",
+  "~/.config/goa-1.0/*",
+  "~/.config/github-copilot/*",
+  "~/.pulumi/credentials.json*",
+  "~/.npmrc*",
+  "~/.microsoft/usersecrets/*",
+  "~/.local/share/MicrosoftCredentialProvider/*",
+  "~/.local/share/pki/*",
+  "~/.zsh_history*",
+  "~/.local/share/keyrings/*",
+  "~/.password-store/*",
+  "~/.ssh/*",
+  "~/.gnupg/*",
+];
 
 /**
  * Default behavior: every bash command reaches the classifier unless a

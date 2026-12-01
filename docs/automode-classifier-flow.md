@@ -410,7 +410,7 @@ Live OMP ancestors in this process contribute only retained human text and verif
 
 Each source retains its active branch order, even when timestamps regress. The merge compares only each source's next eligible entry, using a finite message timestamp or a valid session-entry timestamp. An undated next entry precedes a dated one; ties use root-to-leaf source order. Missing times cannot establish actual cross-session recency.
 
-Human evidence and delegated assignments share the user-token budget; tool-call evidence has a separate budget. Both default to 4000 approximate tokens. These budgets count content, excluding JSON metadata and escaping overhead; the full serialized request remains subject to the context-window checks above. The selector prioritizes the latest and first human entries, then the latest and first entries overall, before filling remaining space from the newest eligible entries. Content is truncated before serialization, and a final `{"kind":"omitted"}` record marks any omitted or truncated evidence. These bounds and model judgment do not provide deterministic authorization.
+Human evidence and delegated assignments share the user-token budget; tool-call evidence has a separate budget. They default to 8000 and 4000 approximate tokens. These budgets count content, excluding JSON metadata and escaping overhead; the full serialized request remains subject to the context-window checks above. The selector prioritizes the latest and first human entries, then the latest and first entries overall, before filling remaining space from the newest eligible entries. Content is truncated before serialization, and a final `{"kind":"omitted"}` record marks any omitted or truncated evidence. These bounds and model judgment do not provide deterministic authorization.
 
 Transcript truncation does not change the dedicated current-action message.
 
@@ -418,9 +418,9 @@ Transcript truncation does not change the dedicated current-action message.
 
 `autoMode.classifierStrategy` picks the review path after the deterministic checks:
 
-- `staged` (default): the one-token gate, then the detailed review on `1`.
+- `staged`: the one-token gate, then the detailed review on `1`.
 - `detailed`: the detailed review only.
-- `hybrid` (OMP only): the judge stage, then the detailed review unless the judge approved.
+- `hybrid` (OMP only, the default): the judge stage, then the detailed review unless the judge approved. Under Pi it behaves as `detailed`.
 
 The judge stage asks OMP's `judge` role chain the outcome question that Jev models answer. Other System One models keep the four policy questions: when the model that answers is not a Jev model, the stage sends the four questions once and uses those answers. It runs only on a calibrated native judge (TypeSafe Jev). Prompted chat models answer one-hot, so `judgeConfidence` could not tell a sure answer from a guess, and on-device models are too weak. Both are skipped. When the chain has no usable native judge, the stage logs `judge-unavailable: no calibrated judge` as the attempt error and the detailed review decides.
 
@@ -443,7 +443,7 @@ Jev uses the configured request deadline and `ctx.signal`, but no chat reasoning
 The remaining model-resolution and staged-parsing details below apply to Pi/OMP chat models.
 
 
-`autoMode.classifierReasoningLevel` can request `low`, `medium`, `high`, `xhigh`, or `max` reasoning for both stages.
+`autoMode.classifierReasoningLevel` can request `low`, `medium`, `high`, `xhigh`, or `max` reasoning for both stages. The default is `low`.
 
 When the key is absent, classifier calls omit a reasoning preference. The server then selects its default. When the key is present, classifier calls use the normalized Pi AI path.
 
@@ -463,7 +463,7 @@ Classifier calls use `ctx.signal`, a stable classifier-specific session ID, and 
 
 The detailed request does not use provider-specific forced tool selection. Its instruction requires exactly one `classifier_decision` call. Missing or invalid calls fail closed.
 
-`autoMode.classifierTimeoutMs` limits each fast-stage and detailed-stage request. The default is 20000 ms.
+`autoMode.classifierTimeoutMs` limits each fast-stage and detailed-stage request. The default is 40000 ms.
 
 If a request exceeds its budget, pi-automode aborts it and tries the next configured fallback. With no fallback left, it blocks the action. The timeout applies to each request, not the complete chain. User cancellation stops classification without fallback.
 
