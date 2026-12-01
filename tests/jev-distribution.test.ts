@@ -16,13 +16,13 @@ test("A marketplace copy validates native Jev answers without installed dependen
 		const script = `
 			import { classifyWithJev } from ${JSON.stringify(jevUrl)};
 			const config = { classifierModel: "typesafe/jev-latest", classifierTimeoutMs: 1000 };
-			const answers = Object.fromEntries(["hard_deny", "soft_deny", "allow_exception", "direct_authorization"].map((key) => [key, {
-				type: "choice", choice: "no", probabilities: { yes: 0, no: 1 }, confidence: 1,
-			}]));
-			let response = { model: "jev-1.14.0", answers, usage: { input_tokens: 500, output_tokens: 40 } };
+			const answered = (allow, needs_user_approval, hard_deny) => ({
+				outcome: { type: "choice", choice: "allow", probabilities: { allow, needs_user_approval, hard_deny }, confidence: 1 },
+			});
+			let response = { model: "jev-1.14.0", answers: answered(1, 0, 0), usage: { input_tokens: 500, output_tokens: 40 } };
 			globalThis.fetch = async () => Response.json(response);
 			const allowed = await classifyWithJev(config, "echo safe", "", "policy");
-			answers.hard_deny = { type: "choice", choice: "yes", probabilities: { yes: 1, no: 0 }, confidence: 1 };
+			response = { ...response, answers: answered(0, 0, 1) };
 			const denied = await classifyWithJev(config, "echo unsafe", "", "policy");
 			response = {};
 			const malformed = await classifyWithJev(config, "echo safe", "", "policy");
