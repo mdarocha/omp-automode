@@ -207,7 +207,7 @@ export function baseConfig(overrides: Partial<EffectiveConfig> = {}): EffectiveC
 		classifyReadOnlyTools: false,
 		classifierStrategy: "staged",
 		judgeConfidence: 0.9,
-		judgeHistory: 3,
+		judgeHistory: 0,
 		allowInsideWorkingDirectory: false,
 		headlessAsk: DEFAULT_HEADLESS_ASK,
 		deniedPaths: [],

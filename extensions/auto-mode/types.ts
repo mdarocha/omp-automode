@@ -55,7 +55,7 @@ export type AutoModeSettings = {
   classifierStrategy?: ClassifierStrategy;
   /** Probability a judge answer must reach on the safe side to approve an action (default 0.9). */
   judgeConfidence?: number;
-  /** How many of the detailed classifier's recent verdicts the judge sees, 0 to 10; 0 shows none (default 3). */
+  /** How many of the detailed classifier's recent verdicts the judge sees, 0 to 10; 0 shows none (default 0, off). */
   judgeHistory?: number;
   /** Override the fast-stage completion token budget (default 512). */
   fastClassifierMaxTokens?: number;

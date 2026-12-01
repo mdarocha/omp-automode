@@ -9,8 +9,8 @@ export const CLASSIFIER_STRATEGIES: readonly ClassifierStrategy[] = [
 export const DEFAULT_CLASSIFIER_STRATEGY: ClassifierStrategy = "staged";
 /** Probability a judge answer must reach on the safe side before it can approve an action. */
 export const DEFAULT_JUDGE_CONFIDENCE = 0.9;
-/** How many recent classifier verdicts the judge sees by default. */
-export const DEFAULT_JUDGE_HISTORY = 3;
+/** How many recent classifier verdicts the judge sees by default: none, so the history is opt-in. */
+export const DEFAULT_JUDGE_HISTORY = 0;
 /** The most recent classifier verdicts `judgeHistory` can show the judge. */
 export const MAX_JUDGE_HISTORY = 10;
 /** The omp model role whose chain answers judge questions. */

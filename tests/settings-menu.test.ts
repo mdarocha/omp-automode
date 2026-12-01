@@ -251,7 +251,7 @@ test("the judge history prompt accepts whole numbers from 0 to 10 and ignores an
 		'Judge history must be a whole number from 0 to 10, not "2.5"',
 		'Judge history must be a whole number from 0 to 10, not "many"',
 	]);
-	assert.equal(h.inputCalls[0]!.placeholder, "3");
+	assert.equal(h.inputCalls[0]!.placeholder, "0");
 });
 
 test("a blocked global config refuses settings changes and says why", async () => {
@@ -294,7 +294,7 @@ test("the settings menu shows where each effective value comes from", async () =
 			"Classifier strategy: detailed [global file]",
 			"Classifier model: current session model [default]",
 			"Judge confidence: 0.8 [project-local file]",
-			"Judge history: 3 [default]",
+			"Judge history: 0 [default]",
 			"Classifier reasoning level: unset (provider default) [default]",
 			"Decision log: on [PI_AUTOMODE_SETTINGS_JSON]",
 			"Classifier I/O log: off [default]",
@@ -393,7 +393,7 @@ test("under OMP the menu shows the resolved classifier and a judge-model note", 
 		"Classifier strategy: staged",
 		"Classifier model: @smol (default) → anthropic/claude-haiku-5-5",
 		"Judge confidence: 0.9",
-		"Judge history: 3",
+		"Judge history: 0",
 		"Judge model: set in OMP (model role judge), not here",
 		"Classifier reasoning level: unset (provider default)",
 		"Decision log: off",

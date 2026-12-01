@@ -215,7 +215,7 @@ test("provenance ignores invalid values, which the merge also ignores", () => {
 		assert.deepEqual(result.provenance?.enabled, { kind: "global", path: globalPath });
 		assert.deepEqual(result.provenance?.judgeConfidence, { kind: "default" });
 		assert.deepEqual(result.provenance?.judgeHistory, { kind: "default" });
-		assert.equal(result.config.judgeHistory, 3);
+		assert.equal(result.config.judgeHistory, 0);
 		assert.equal(result.config.classifierStrategy, "detailed");
 	});
 });
