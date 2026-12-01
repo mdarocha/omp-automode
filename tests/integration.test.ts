@@ -122,6 +122,7 @@ test("a /tan clone that never got session_start shows up in the Agent Hub on its
 		hasUI: false,
 		registry,
 		clone: true,
+		config: baseConfig({ agentHub: true }),
 	});
 	assert.equal(refs.size, 0);
 
@@ -144,6 +145,7 @@ test("the hub entry of a first-use session is replaced by a later session_start,
 		agent: tan("Tan-8"),
 		hasUI: false,
 		registry,
+		config: baseConfig({ agentHub: true }),
 	});
 	await session.emit("tool_call", { toolName: "bash", input: { command: "echo hi" } });
 	await session.emit("session_start", { type: "session_start" });

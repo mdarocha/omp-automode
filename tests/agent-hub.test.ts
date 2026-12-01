@@ -8,6 +8,8 @@ import {
 	hubActivityText,
 	hubAgentId,
 	type HubRegistry,
+	buildEffectiveConfigFromSources,
+	validateSettingsFile,
 } from "../extensions/auto-mode.ts";
 import { baseConfig, createFakeCtx, createFakePi } from "./test-helpers.ts";
 
@@ -160,7 +162,11 @@ test("dispose unregisters the ref but leaves a newer registration of the same id
 	assert.equal(refs.size, 0);
 });
 
-async function startSession(agent: object | undefined, withRegistry = true) {
+async function startSession(
+	agent: object | undefined,
+	withRegistry = true,
+	configOverrides: Parameters<typeof baseConfig>[0] = { agentHub: true },
+) {
 	const { registry, refs } = createMockRegistry();
 	const fake = createFakePi();
 	if (withRegistry) {
@@ -170,8 +176,9 @@ async function startSession(agent: object | undefined, withRegistry = true) {
 	const gate = new Promise<void>((resolve) => {
 		release = resolve;
 	});
+	const settings = { ...configOverrides };
 	createPiAutomode({
-		loadConfig: () => baseConfig(),
+		loadConfig: () => baseConfig(settings),
 		classifyAction: async () => {
 			await gate;
 			return { decision: "allow", tier: "none", reason: "ok" };
@@ -179,7 +186,7 @@ async function startSession(agent: object | undefined, withRegistry = true) {
 	})(fake.pi);
 	const ctx = createFakeCtx(fake.entries, agent ? { agent } : {});
 	await fake.emit("session_start", { type: "session_start" }, ctx);
-	return { ...fake, ctx, refs, release };
+	return { ...fake, ctx, refs, release, settings };
 }
 
 test("session_start registers the entry and session_shutdown removes it", async () => {
@@ -236,4 +243,48 @@ test("Pi sessions without pi.pi or ctx.agent register nothing and keep working",
 		input: { command: "npm test" },
 	}, withoutAgent.ctx);
 	assert.equal(result, undefined);
+});
+
+test("by default a session with an OMP agent identity registers no hub entry", async () => {
+	const session = await startSession(MAIN, true, {});
+	assert.equal(session.refs.size, 0);
+	// Hook calls keep working with no entry to update.
+	session.release();
+	const result = await session.emit("tool_call", {
+		toolName: "bash",
+		input: { command: "npm test" },
+	}, session.ctx);
+	assert.equal(result, undefined);
+});
+
+test("agentHub: true registers the <name>-automode entry", async () => {
+	const session = await startSession(MAIN, true, { agentHub: true });
+	assert.deepEqual([...session.refs.keys()], ["main-automode"]);
+});
+
+test("changing agentHub at runtime registers or unregisters the entry on config reload", async () => {
+	const session = await startSession(MAIN);
+	assert.deepEqual([...session.refs.keys()], ["main-automode"]);
+	const reload = () => session.commands.get("automode")!.handler("reload", session.ctx);
+	session.settings.agentHub = false;
+	await reload();
+	assert.equal(session.refs.size, 0);
+	session.settings.agentHub = true;
+	await reload();
+	assert.equal(session.refs.get("main-automode")?.status, "parked");
+	await reload();
+	assert.deepEqual([...session.refs.keys()], ["main-automode"]);
+});
+
+test("agentHub defaults to false and rejects non-booleans", () => {
+	assert.equal(buildEffectiveConfigFromSources().agentHub, false);
+	assert.equal(
+		buildEffectiveConfigFromSources({
+			globalSettings: [{ autoMode: { agentHub: true } }],
+		}).agentHub,
+		true,
+	);
+	assert.deepEqual(validateSettingsFile({ autoMode: { agentHub: true } }, "test-config"), []);
+	const diagnostics = validateSettingsFile({ autoMode: { agentHub: "yes" } } as any, "test-config");
+	assert.ok(diagnostics.some((line) => line.includes("autoMode.agentHub must be a boolean")));
 });

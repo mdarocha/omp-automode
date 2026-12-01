@@ -3,6 +3,7 @@
     "classifierReasoningLevel": "low",
     "classifierTimeoutMs": 20000,
     "allowInsideWorkingDirectory": false,
+    "agentHub": false,
     "allowReadOnlyBash": false,
     "readOnlyRoots": [],
     "deniedPaths": [

@@ -63,6 +63,8 @@ export type AutoModeSettings = {
   allowInsideWorkingDirectory?: boolean;
   /** What a `permissions.ask` match does in a session without UI (default `parent`). */
   headlessAsk?: HeadlessAskMode;
+  /** When true, OMP's Agent Hub lists an `<agent>-automode` advisor entry per session (default false). */
+  agentHub?: boolean;
   /** Path glob patterns (file tools) that are always denied before the classifier. Supports `~` and `*` (matches any characters, including `/`). */
   deniedPaths?: unknown;
   /** When true, bash commands that are provably pure reads skip the classifier. Never read from shared project config. */
@@ -117,6 +119,7 @@ export type EffectiveConfig = {
   classifierTimeoutMs: number;
   allowInsideWorkingDirectory: boolean;
   headlessAsk: HeadlessAskMode;
+  agentHub: boolean;
   deniedPaths: string[];
   allowReadOnlyBash: boolean;
   readOnlyRoots: string[];
