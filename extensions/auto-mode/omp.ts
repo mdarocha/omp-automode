@@ -37,6 +37,11 @@ export type OmpBridge = {
    * candidates are skipped. Rejects when no calibrated candidate can answer.
    */
   judge(request: JudgeRequest): Promise<JudgeOutcome>;
+  /**
+   * Whether the `judge` role chain holds a calibrated native judge (TypeSafe
+   * Jev, direct or through OpenRouter) that OMP has credentials for.
+   */
+  hasCalibratedJudge(registry: ExtensionModelRegistry): boolean;
   /** Model roles that can serve as the classifier: chat roles plus `judge`, built-in and custom. */
   roleNames(): string[];
 };

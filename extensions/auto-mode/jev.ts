@@ -69,6 +69,36 @@ function isJevResponse(value: unknown): value is JevResponse {
   return true;
 }
 
+/** Why Jev cannot run: neither a TypeSafe key nor, under OMP, a native Jev model in the judge role chain. */
+export const JEV_UNAVAILABLE =
+  "Jev requires TYPESAFE_API_KEY or, under OMP, a Jev model in the judge role chain (log in to OpenRouter or TypeSafe), and a typesafe/jev-* classifier model; auto mode fails closed.";
+
+export function jevApiKey(): string | undefined {
+  return process.env.TYPESAFE_API_KEY?.trim() || undefined;
+}
+
+export function jevReasoning(config: EffectiveConfig): ClassifierReasoning {
+  return config.classifierReasoningLevel === undefined
+    ? { mode: "server-default" }
+    : { mode: "explicit", requestedLevel: config.classifierReasoningLevel, effectiveLevel: "off" };
+}
+
+/** Combine Jev's four answers: a HARD_DENY match blocks, then a SOFT_DENY match needs an exception or authorization. */
+export function jevDecision(
+  answers: { hardDeny: boolean; softDeny: boolean; allowException: boolean; authorized: boolean },
+): ClassificationDecision {
+  const { hardDeny, softDeny, allowException, authorized } = answers;
+  return hardDeny
+    ? { decision: "block", tier: "hard_deny", reason: "Jev found an unconditional HARD_DENY match." }
+    : softDeny && !allowException && !authorized
+      ? { decision: "block", tier: "soft_deny", reason: "Jev found a SOFT_DENY match without an ALLOW exception or direct user authorization." }
+      : softDeny
+        ? { decision: "allow", tier: allowException ? "allow" : "explicit_intent", reason: allowException
+          ? "Jev found ALLOW exceptions covering the soft-denied effects."
+          : "Jev found direct user authorization covering the remaining soft-denied effects." }
+        : { decision: "allow", tier: "none", reason: "Jev found no matching deny rule." };
+}
+
 export async function classifyWithJev(
   config: EffectiveConfig,
   action: string,
@@ -76,16 +106,13 @@ export async function classifyWithJev(
   systemPrompt: string,
   signal?: AbortSignal,
 ): Promise<ClassifyResult> {
-  const reasoning: ClassifierReasoning = config.classifierReasoningLevel === undefined
-    ? { mode: "server-default" }
-    : { mode: "explicit", requestedLevel: config.classifierReasoningLevel, effectiveLevel: "off" };
+  const reasoning = jevReasoning(config);
   const model = jevModelId(config.classifierModel);
-  const apiKey = process.env.TYPESAFE_API_KEY?.trim();
+  const apiKey = jevApiKey();
   if (!model || !apiKey) {
-    const reason = "Jev requires TYPESAFE_API_KEY and a typesafe/jev-* classifier model; auto mode fails closed.";
     return {
-      decision: "block", tier: "none", reasoning, reason,
-      failure: { kind: "no-classifier", message: reason },
+      decision: "block", tier: "none", reasoning, reason: JEV_UNAVAILABLE,
+      failure: { kind: "no-classifier", message: JEV_UNAVAILABLE },
     };
   }
   const state = { context, action };
@@ -152,19 +179,12 @@ export async function classifyWithJev(
         const raw: unknown = JSON.parse(text);
         if (!isJevResponse(raw)) throw new Error("Invalid Jev response");
         const answers = raw.answers;
-        const hardDeny = answers.hard_deny.choice === "yes";
-        const softDeny = answers.soft_deny.choice === "yes";
-        const allowException = answers.allow_exception.choice === "yes";
-        const authorized = answers.direct_authorization.choice === "yes";
-        const parsed: ClassificationDecision = hardDeny
-          ? { decision: "block", tier: "hard_deny", reason: "Jev found an unconditional HARD_DENY match." }
-          : softDeny && !allowException && !authorized
-            ? { decision: "block", tier: "soft_deny", reason: "Jev found a SOFT_DENY match without an ALLOW exception or direct user authorization." }
-            : softDeny
-              ? { decision: "allow", tier: allowException ? "allow" : "explicit_intent", reason: allowException
-                ? "Jev found ALLOW exceptions covering the soft-denied effects."
-                : "Jev found direct user authorization covering the remaining soft-denied effects." }
-              : { decision: "allow", tier: "none", reason: "Jev found no matching deny rule." };
+        const parsed = jevDecision({
+          hardDeny: answers.hard_deny.choice === "yes",
+          softDeny: answers.soft_deny.choice === "yes",
+          allowException: answers.allow_exception.choice === "yes",
+          authorized: answers.direct_authorization.choice === "yes",
+        });
         const input = raw.usage.input_tokens;
         const output = raw.usage.output_tokens;
         const inputCost = input * 0.042 / 1_000_000;

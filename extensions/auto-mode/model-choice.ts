@@ -11,7 +11,7 @@ import {
   parseModelSpec,
   ROLE_SELECTOR_PREFIX,
 } from "./model.ts";
-import { jevSelectorChoices, promptForClassifierModel } from "./model-selector.ts";
+import { jevAvailable, jevSelectorChoices, promptForClassifierModel } from "./model-selector.ts";
 import { loadOmpBridge } from "./omp.ts";
 
 const BROWSE_MODELS_OPTION = "Browse all models…";
@@ -49,7 +49,7 @@ export async function chooseClassifierModel(
       addChoice(selector, `${selector} → ${formatModelSpec(first)}`);
     }
   }
-  for (const spec of jevSelectorChoices(current)) {
+  for (const spec of jevSelectorChoices(current, jevAvailable(ctx.modelRegistry, bridge))) {
     addChoice(spec, `${spec} (TypeSafe Jev)`);
   }
 
@@ -66,18 +66,19 @@ export async function chooseClassifierModel(
 }
 
 /**
- * Check that a classifier selector can run: a Jev model needs its API key, a
- * role must resolve to a model, and a model must exist and have credentials.
- * Resolves to the canonical value to save.
+ * Check that a classifier selector can run: a Jev model needs a TypeSafe key
+ * or, under OMP, a Jev model in the `judge` role chain; a role must resolve to
+ * a model; and a model must exist and have credentials. Resolves to the
+ * canonical value to save.
  */
 export async function validateClassifierSelection(
   ctx: ExtensionContext,
   selected: string,
 ): Promise<ClassifierSelection> {
   if (jevModelId(selected)) {
-    return process.env.TYPESAFE_API_KEY?.trim()
+    return jevAvailable(ctx.modelRegistry, await loadOmpBridge())
       ? { spec: selected }
-      : { error: "Set TYPESAFE_API_KEY before selecting Jev." };
+      : { error: "Set TYPESAFE_API_KEY, or under OMP log in to OpenRouter or TypeSafe, before selecting Jev." };
   }
   if (parseClassifierSelector(selected)?.kind === "role") {
     const resolved = resolveClassifierModels(
