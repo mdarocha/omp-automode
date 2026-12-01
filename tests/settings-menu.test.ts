@@ -29,26 +29,14 @@ function omModel(provider: string, id: string): Model<Api> {
 const HAIKU = omModel("anthropic", "claude-haiku-5-5");
 const SONNET = omModel("anthropic", "claude-sonnet-5-5");
 
-type FakeBridge = OmpBridge & { pickCalls: Array<string | undefined> };
-
 function fakeBridge(options: {
 	chains?: Record<string, Model<Api>[]>;
 	roles?: string[];
-	picked?: string | Error;
-} = {}): FakeBridge {
+} = {}): OmpBridge {
 	const chains = options.chains ?? {};
-	const pickCalls: Array<string | undefined> = [];
 	return {
-		pickCalls,
 		roleNames: () => options.roles ?? Object.keys(chains),
 		roleChain: (role) => chains[role] ?? [],
-		async pickModel(_ctx, current) {
-			pickCalls.push(current);
-			if (options.picked instanceof Error) {
-				throw options.picked;
-			}
-			return options.picked;
-		},
 		async judge() {
 			throw new Error("the settings menu never calls the judge");
 		},
@@ -100,8 +88,6 @@ type HarnessOptions = {
 	answers?: Array<string | undefined>;
 	/** Answers for `ui.input`. */
 	inputs?: Array<string | undefined>;
-	/** Result of the Pi model list (`ui.custom`). */
-	customResult?: string;
 	hasUI?: boolean;
 	cwd?: string;
 	auth?: { ok: true } | { ok: false; error: string };
@@ -119,7 +105,6 @@ async function createHarness(automode: PiAutomodeOptions, options: HarnessOption
 	const inputs = [...(options.inputs ?? [])];
 	const selectCalls: Array<{ title: string; options: string[] }> = [];
 	const inputCalls: Array<{ title: string; placeholder?: string }> = [];
-	let customCalls = 0;
 	Object.assign(ctx.ui, {
 		async select(title: string, choices: string[]) {
 			assert.ok(options.hasUI ?? true, "select must not run without a UI");
@@ -136,10 +121,6 @@ async function createHarness(automode: PiAutomodeOptions, options: HarnessOption
 			inputCalls.push({ title, placeholder });
 			return inputs.shift();
 		},
-		async custom() {
-			customCalls += 1;
-			return options.customResult;
-		},
 	});
 	await fake.emit("session_start", { type: "session_start" }, ctx);
 	return {
@@ -147,9 +128,6 @@ async function createHarness(automode: PiAutomodeOptions, options: HarnessOption
 		ctx,
 		selectCalls,
 		inputCalls,
-		get customCalls() {
-			return customCalls;
-		},
 		/** Rows of the most recent settings menu, without the Done entry. */
 		lastMenu(): string[] {
 			const menus = selectCalls.filter((call) => call.title.startsWith(MENU_TITLE));
@@ -421,43 +399,39 @@ test("the menu offers OMP roles and saves a role chosen for the classifier", asy
 		BROWSE_OPTION,
 	]);
 	assert.deepEqual(saved, [{ key: "classifierModel", value: "@judge" }]);
-	assert.equal(bridge.pickCalls.length, 0);
 });
 
-test("/automode model without arguments offers roles, then OMP's native picker for a model", async () => {
+test("/automode model without arguments offers roles, then a plain list of every available model", async () => {
 	const saved: SettingUpdate[] = [];
-	const bridge = fakeBridge({ chains: { smol: [HAIKU] }, picked: "test/classifier" });
-	const h = await createHarness(memoryStore(saved, { classifierModel: "test/classifier" }), { answers: [BROWSE_OPTION] });
+	const h = await createHarness(memoryStore(saved, { classifierModel: "test/classifier" }), {
+		answers: [BROWSE_OPTION, "test/classifier"],
+	});
 
-	await h.run("model", bridge);
+	await withEnv("TYPESAFE_API_KEY", undefined, () => h.run("model", fakeBridge({ chains: { smol: [HAIKU] } })));
 
-	assert.deepEqual(bridge.pickCalls, ["test/classifier"]);
+	const list = h.selectCalls[1]!;
+	assert.match(list.title, /^Select classifier model\n/);
+	assert.deepEqual(list.options, ["test/classifier (current)"]);
 	assert.deepEqual(saved, [{ key: "classifierModel", value: "test/classifier" }]);
-	assert.equal(h.customCalls, 0);
 	assert.match(h.lastNotification()!.message, /classifier model saved globally: test\/classifier/);
 });
 
-test("the native picker gets no preselection while the classifier is a role", async () => {
-	const bridge = fakeBridge({ chains: { smol: [HAIKU] }, picked: undefined });
-	const h = await createHarness(memoryStore([]), { answers: [BROWSE_OPTION] });
+test("the model list marks no model while the classifier is a role", async () => {
+	const h = await createHarness(memoryStore([]), { answers: [BROWSE_OPTION, undefined] });
 
-	await h.run("model", bridge);
+	await withEnv("TYPESAFE_API_KEY", undefined, () => h.run("model", fakeBridge({ chains: { smol: [HAIKU] } })));
 
-	assert.deepEqual(bridge.pickCalls, [undefined]);
+	assert.deepEqual(h.selectCalls[1]!.options, ["test/classifier"]);
 	assert.deepEqual(h.lastNotification(), { message: "Classifier model unchanged", type: "info" });
 });
 
-test("a model chosen in the native picker is validated like the argument form", async () => {
+test("a model chosen from the list is validated like the argument form", async () => {
 	const saved: SettingUpdate[] = [];
-	const missing = await createHarness(memoryStore(saved), { answers: [BROWSE_OPTION] });
-	await missing.run("model", fakeBridge({ chains: { smol: [HAIKU] }, picked: "other/missing" }));
-	assert.deepEqual(missing.lastNotification(), { message: "Model not found: other/missing", type: "error" });
-
 	const noAuth = await createHarness(memoryStore(saved), {
-		answers: [BROWSE_OPTION],
+		answers: [BROWSE_OPTION, "test/classifier"],
 		auth: { ok: false, error: "No API key for test" },
 	});
-	await noAuth.run("model", fakeBridge({ chains: { smol: [HAIKU] }, picked: "test/classifier" }));
+	await noAuth.run("model", fakeBridge({ chains: { smol: [HAIKU] } }));
 	assert.deepEqual(noAuth.lastNotification(), { message: "No API key for test", type: "error" });
 
 	assert.deepEqual(saved, []);
@@ -482,28 +456,28 @@ test("a role chosen from the list must resolve, like /automode model @role", asy
 	assert.deepEqual(h.lastNotification(), { message: "@smol resolves to no available model", type: "error" });
 });
 
-test("a failing OMP picker falls back to the plain model list", async () => {
-	const saved: SettingUpdate[] = [];
-	const bridge = fakeBridge({ chains: { smol: [HAIKU] }, picked: new Error("picker moved") });
-	const h = await createHarness(memoryStore(saved), { answers: [BROWSE_OPTION], customResult: "test/classifier" });
-
-	await h.run("model", bridge);
-
-	assert.equal(h.customCalls, 1);
-	assert.deepEqual(saved, [{ key: "classifierModel", value: "test/classifier" }]);
-	const warning = h.ctx.notifications.find(({ type }) => type === "warning")!;
-	assert.match(warning.message, /OMP model picker unavailable \(picker moved\)/);
-});
-
 test("under Pi /automode model without arguments shows the plain model list", async () => {
 	const saved: SettingUpdate[] = [];
-	const h = await createHarness(memoryStore(saved), { customResult: "test/classifier" });
+	const h = await createHarness(memoryStore(saved), { answers: ["test/classifier"] });
 
-	await h.run("model");
+	await withEnv("TYPESAFE_API_KEY", undefined, () => h.run("model"));
 
-	assert.equal(h.customCalls, 1);
-	assert.equal(h.selectCalls.length, 0);
+	assert.equal(h.selectCalls.length, 1);
+	assert.match(h.selectCalls[0]!.title, /^Select classifier model\n/);
+	assert.deepEqual(h.selectCalls[0]!.options, ["test/classifier"]);
 	assert.deepEqual(saved, [{ key: "classifierModel", value: "test/classifier" }]);
+});
+
+test("the model list adds the Jev selectors only when a TypeSafe key is set", async () => {
+	const withKey = await createHarness(memoryStore([], { classifierModel: "typesafe/jev-1.14.0" }), {
+		answers: [undefined],
+	});
+	await withEnv("TYPESAFE_API_KEY", "test-jev-key", () => withKey.run("model"));
+	assert.deepEqual(withKey.selectCalls[0]!.options, [
+		"test/classifier",
+		"typesafe/jev-1.14.0 (TypeSafe Jev) (current)",
+		"typesafe/jev-latest (TypeSafe Jev)",
+	]);
 });
 
 test("dismissing the classifier prompt leaves the model unchanged", async () => {
@@ -512,7 +486,7 @@ test("dismissing the classifier prompt leaves the model unchanged", async () => 
 	await underOmp.run("model", fakeBridge({ chains: { smol: [HAIKU] } }));
 	assert.deepEqual(underOmp.lastNotification(), { message: "Classifier model unchanged", type: "info" });
 
-	const underPi = await createHarness(memoryStore(saved), { customResult: undefined });
+	const underPi = await createHarness(memoryStore(saved), { answers: [undefined] });
 	await underPi.run("model");
 	assert.deepEqual(underPi.lastNotification(), { message: "Classifier model unchanged", type: "info" });
 	assert.deepEqual(saved, []);

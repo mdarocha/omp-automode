@@ -1,4 +1,9 @@
-import type { AutocompleteItem } from "@earendil-works/pi-tui";
+/**
+ * A completion item, as OMP and Pi accept it from `getArgumentCompletions`.
+ * Declared here because OMP 19.4 refuses to load an extension whose source
+ * imports `@earendil-works/pi-tui`, even for types.
+ */
+export type AutocompleteItem = { value: string; label: string; description?: string };
 
 /** `/automode` subcommands in the order the completion menu shows them. */
 export const AUTOMODE_SUBCOMMANDS: readonly AutocompleteItem[] = [
