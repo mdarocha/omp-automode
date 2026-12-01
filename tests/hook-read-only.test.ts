@@ -66,6 +66,7 @@ async function harnessFor(
 		config: baseConfig({
 			allowInsideWorkingDirectory: true,
 			readOnlyRoots: [fixture.root],
+			softDenyAction: "block",
 			...overrides,
 		}),
 		ctx: createFakeCtx([], { cwd: fixture.project }),
@@ -185,6 +186,7 @@ test("an accepted permissions.ask rule still sends a read-only-root path to the 
 			allowInsideWorkingDirectory: true,
 			readOnlyRoots: [fixture.root],
 			permissionAsk: [ask],
+			softDenyAction: "block",
 		}),
 		ctx,
 		classifier: async () => CLASSIFIER_BLOCK,
@@ -214,7 +216,7 @@ async function bashHarness(
 	overrides: Partial<EffectiveConfig> = {},
 ) {
 	return await setupHookTest({
-		config: baseConfig({ allowReadOnlyBash: true, ...overrides }),
+		config: baseConfig({ allowReadOnlyBash: true, softDenyAction: "block", ...overrides }),
 		ctx: createFakeCtx([], { cwd: fixture.project }),
 		classifier: async () => CLASSIFIER_BLOCK,
 	});
@@ -306,7 +308,7 @@ test("permissions.deny and permissions.ask run before the read-only bash tier", 
 	const ctx = createFakeCtx([], { cwd: fixture.project });
 	ctx.ui.confirm = async () => true;
 	const asked = await setupHookTest({
-		config: baseConfig({ allowReadOnlyBash: true, permissionAsk: [ask] }),
+		config: baseConfig({ allowReadOnlyBash: true, permissionAsk: [ask], softDenyAction: "block" }),
 		ctx,
 		classifier: async () => CLASSIFIER_BLOCK,
 	});

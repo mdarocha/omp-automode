@@ -301,6 +301,7 @@ test("tool_call and config use the in-memory session cwd log path", async () => 
 
 test("tool_call logs blocked classifier decisions to the session log file", async () => {
 	const t = await setupLogTest({
+		config: baseConfig({ log: { enabled: true, classifierIo: false }, softDenyAction: "block" }),
 		classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "mock block" }),
 	});
 	try {

@@ -1,6 +1,6 @@
 import os from "node:os";
 import { resolve } from "node:path";
-import type { HeadlessAskMode } from "./types.ts";
+import type { HeadlessAskMode, SoftDenyAction } from "./types.ts";
 
 export const HOME = os.homedir();
 
@@ -323,6 +323,16 @@ export const HEADLESS_ASK_MODES: readonly HeadlessAskMode[] = ["parent", "classi
  * nearest ancestor session that has one, and block when there is none.
  */
 export const DEFAULT_HEADLESS_ASK: HeadlessAskMode = "parent";
+
+/** Accepted `softDenyAction` values; see `SoftDenyAction`. */
+export const SOFT_DENY_ACTIONS: readonly SoftDenyAction[] = ["ask", "block"];
+
+/**
+ * Default for a classifier `soft_deny` block: ask the user, who may know
+ * something the transcript does not. Only an explicit approval lets the call
+ * run.
+ */
+export const DEFAULT_SOFT_DENY_ACTION: SoftDenyAction = "ask";
 
 /** Default path deny list: empty (no built-in secrets list). */
 export const DEFAULT_DENIED_PATHS: string[] = [];

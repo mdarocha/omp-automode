@@ -29,10 +29,14 @@ import {
   FORWARDED_ASK_TIMEOUT_MS,
   forwardedAskMessage,
   forwardedAskTitle,
+  forwardedSoftDenyMessage,
+  forwardedSoftDenyTitle,
   headlessAskNote,
   registerAskSession,
   releaseAskSession,
   type SessionRecord,
+  SOFT_DENY_DIALOG_TITLE,
+  softDenyDialogMessage,
 } from "./ask-forwarding.ts";
 import { classifierCooldowns } from "./classifier-fallback.ts";
 import {
@@ -165,6 +169,7 @@ import type {
   DecisionKind,
   DenialRecord,
   EffectiveConfig,
+  HeadlessAskMode,
   SettingUpdate,
 } from "./types.ts";
 import { safeJson, truncateMiddle } from "./utils.ts";
@@ -265,6 +270,19 @@ type LogCtx = {
   /** Model the classifier actually called, as `provider/id`. */
   resolvedModel?: string;
 };
+
+type AskDialog = { title: string; message: string };
+
+/**
+ * What asking the user came to. `no-ui` means no session that may be asked
+ * has a UI, which `headlessAsk` decides; the caller words that block itself.
+ */
+type UserAnswer =
+  | { status: "approved" }
+  | { status: "declined" }
+  | { status: "timed-out" }
+  | { status: "no-ui" }
+  | { status: "error"; message: string };
 
 /** Append one `decision` entry with the call's timing, stage, agent, and failure details. */
 function appendDecision(
@@ -738,6 +756,60 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       return undefined;
     }
 
+    /**
+     * Ask the user: this session's own UI when it has one. Otherwise, with
+     * `headlessAsk: "parent"`, the nearest ancestor session that has one,
+     * within `FORWARDED_ASK_TIMEOUT_MS`. A failed or unanswered ask never
+     * approves.
+     */
+    async function askUser(
+      ctx: ExtensionContext,
+      headlessAsk: HeadlessAskMode,
+      local: AskDialog,
+      forwarded: (agentId: string | undefined) => AskDialog,
+    ): Promise<UserAnswer> {
+      if (ctx.hasUI) {
+        const allowed = await ctx.ui.confirm(local.title, local.message, {
+          signal: ctx.signal,
+        });
+        return { status: allowed ? "approved" : "declined" };
+      }
+      const ancestor = headlessAsk === "parent"
+        ? findAskingAncestor(ctx)
+        : undefined;
+      if (!ancestor) {
+        return { status: "no-ui" };
+      }
+      const dialog = new AbortController();
+      pendingAsks.add(dialog);
+      let timedOut = false;
+      const deadline = setTimeout(() => {
+        timedOut = true;
+        dialog.abort();
+      }, FORWARDED_ASK_TIMEOUT_MS);
+      try {
+        const { title, message } = forwarded(agentIdOf(ctx));
+        const allowed = await ancestor.ui.confirm(title, message, {
+          signal: ctx.signal
+            ? AbortSignal.any([ctx.signal, dialog.signal])
+            : dialog.signal,
+        });
+        if (allowed) {
+          return { status: "approved" };
+        }
+        return { status: timedOut ? "timed-out" : "declined" };
+      } catch (error) {
+        // Fail closed: an ancestor whose UI is gone cannot approve.
+        return {
+          status: "error",
+          message: error instanceof Error ? error.message : String(error),
+        };
+      } finally {
+        clearTimeout(deadline);
+        pendingAsks.delete(dialog);
+      }
+    }
+
     pi.on("session_start", (_event, ctx) => {
       initialiseSession(ctx, "session-start");
       if (
@@ -970,61 +1042,41 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
             kind: "permissions.ask",
           }, logCtx);
         };
-        let allowed: boolean;
-        let timedOut = false;
-        if (ctx.hasUI) {
-          allowed = await ctx.ui.confirm(ASK_DIALOG_TITLE, askDialogMessage(pattern.raw, summary), {
-            signal: ctx.signal,
-          });
-        } else if (cfg.headlessAsk === "classifier") {
+        if (!ctx.hasUI && cfg.headlessAsk === "classifier") {
           askRequiresClassifier = true;
           classifierNotes.push(headlessAskNote(pattern.raw));
           continue;
-        } else {
-          const ancestor = cfg.headlessAsk === "parent"
-            ? findAskingAncestor(ctx)
-            : undefined;
-          if (!ancestor) {
-            return blockAsk(
-              `Matched permissions.ask (${pattern.raw})${embeddedNote(target)}${
-                matchedCommand ? ` for command: ${matchedCommand}` : ""
-              } but no UI is available${
-                cfg.headlessAsk === "parent" ? " here or in a parent session" : ""
-              }`,
-            );
-          }
-          const dialog = new AbortController();
-          pendingAsks.add(dialog);
-          const deadline = setTimeout(() => {
-            timedOut = true;
-            dialog.abort();
-          }, FORWARDED_ASK_TIMEOUT_MS);
-          try {
-            allowed = await ancestor.ui.confirm(
-              forwardedAskTitle(agentIdOf(ctx)),
-              forwardedAskMessage(pattern.raw, summary),
-              {
-                signal: ctx.signal
-                  ? AbortSignal.any([ctx.signal, dialog.signal])
-                  : dialog.signal,
-              },
-            );
-          } catch (error) {
-            // Fail closed: an ancestor whose UI is gone cannot approve.
-            return blockAsk(
-              `Could not ask the parent session about permissions.ask (${pattern.raw}): ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-            );
-          } finally {
-            clearTimeout(deadline);
-            pendingAsks.delete(dialog);
-          }
         }
-        if (!allowed) {
+        const answer = await askUser(
+          ctx,
+          cfg.headlessAsk,
+          {
+            title: ASK_DIALOG_TITLE,
+            message: askDialogMessage(pattern.raw, summary),
+          },
+          (agentId) => ({
+            title: forwardedAskTitle(agentId),
+            message: forwardedAskMessage(pattern.raw, summary),
+          }),
+        );
+        if (answer.status === "no-ui") {
+          return blockAsk(
+            `Matched permissions.ask (${pattern.raw})${embeddedNote(target)}${
+              matchedCommand ? ` for command: ${matchedCommand}` : ""
+            } but no UI is available${
+              cfg.headlessAsk === "parent" ? " here or in a parent session" : ""
+            }`,
+          );
+        }
+        if (answer.status === "error") {
+          return blockAsk(
+            `Could not ask the parent session about permissions.ask (${pattern.raw}): ${answer.message}`,
+          );
+        }
+        if (answer.status !== "approved") {
           return blockAsk(
             `${
-              timedOut
+              answer.status === "timed-out"
                 ? `No answer from the parent session within ${FORWARDED_ASK_TIMEOUT_MS / 1000}s for permissions.ask`
                 : "Declined permissions.ask"
             }: ${pattern.raw}${embeddedNote(target)}${
@@ -1400,11 +1452,65 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         }, logCtx);
       }
 
+      // Counts the classifier's verdict, so a soft denial that the user then
+      // approves is still a classifier denial. `blockedActions` counts only the
+      // calls that were actually blocked.
       state.classifierDenied += 1;
+
+      // Only a `soft_deny` can be escalated. A hard deny, and a block with no
+      // tier, never reach the user.
+      let reason = decision.reason;
+      if (decision.tier === "soft_deny" && cfg.softDenyAction === "ask") {
+        const answer = await askUser(
+          ctx,
+          cfg.headlessAsk,
+          {
+            title: SOFT_DENY_DIALOG_TITLE,
+            message: softDenyDialogMessage(
+              event.toolName,
+              summary,
+              decision.reason,
+            ),
+          },
+          (agentId) => ({
+            title: forwardedSoftDenyTitle(agentId),
+            message: forwardedSoftDenyMessage(
+              agentId,
+              event.toolName,
+              summary,
+              decision.reason,
+            ),
+          }),
+        );
+        if (answer.status === "approved") {
+          if (bashAnalysis !== undefined && event.toolCallId) {
+            rememberBashCommands(event.toolCallId, bashAnalysis);
+          }
+          return allow(
+            ctx,
+            "soft-deny-approved",
+            `User approved soft-deny: ${decision.reason}`,
+            event.toolName,
+            summary,
+            logCtx,
+          );
+        }
+        // The agent must be able to tell the user said no from a policy block.
+        const base = decision.reason.replace(TRAILING_PERIODS, "");
+        if (answer.status === "declined") {
+          reason = `${base}. User declined when asked for approval.`;
+        } else if (answer.status === "timed-out") {
+          reason = `${base}. No answer from the parent session within ${
+            FORWARDED_ASK_TIMEOUT_MS / 1000
+          }s when asked for approval.`;
+        } else if (answer.status === "error") {
+          reason = `${base}. Could not ask the parent session for approval: ${answer.message}`;
+        }
+      }
       return block(ctx, {
         timestamp: Date.now(),
         toolName: event.toolName,
-        reason: decision.reason,
+        reason,
         action: summary,
         kind: "classifier",
       }, logCtx);

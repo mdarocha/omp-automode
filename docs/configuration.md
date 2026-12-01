@@ -129,6 +129,13 @@ The lookup for `parent` uses the session header of the asking session, which nam
 
 `agentHub` (default `false`) adds a read-only `<agent>-automode` entry to OMP's Agent Hub for every session. It uses scalar precedence like `allowInsideWorkingDirectory`, and shared project `.pi/automode.json` cannot set it. A change applies to the open session after `/automode reload`; no restart is needed. Pi has no Agent Hub, so the setting does nothing there.
 
+`softDenyAction` sets what a classifier `soft_deny` block does. The default is `ask`. It uses scalar precedence like `headlessAsk`, and shared project `.pi/automode.json` cannot set it.
+
+- `ask` shows a dialog titled "Auto mode wants your approval" with the tool, the action summary, and the classifier's reason. An approval runs the call and logs it as `soft-deny-approved` with the reason `User approved soft-deny: <classifier reason>`. A decline blocks the call with the classifier's reason and a note that the user declined. A session without a UI follows `headlessAsk`: `parent` forwards the dialog to the nearest ancestor session with a UI and waits 25 seconds, as for `permissions.ask`. A missing ancestor, an error, a timeout, or an abort blocks the call, and `block` or `classifier` block it without asking.
+- `block` blocks the call with the classifier's reason, as before this setting existed.
+
+Only a `soft_deny` block with no classifier failure can ask. A `hard_deny`, a block with no tier, a classifier failure, deterministic hard-deny and path checks, and `permissions.deny` always block. No setting approves a soft denial automatically. An approval is not recorded as transcript evidence, so the classifier judges a later similar action again.
+
 Example:
 
 ```json
@@ -142,6 +149,7 @@ Example:
     "allowInsideWorkingDirectory": false,
     "headlessAsk": "parent",
     "agentHub": false,
+    "softDenyAction": "ask",
     "deniedPaths": [],
     "allowReadOnlyBash": false,
     "readOnlyRoots": [],

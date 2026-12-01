@@ -118,6 +118,28 @@ export function forwardedAskMessage(rule: string, action: string): string {
   return `${askDialogMessage(rule, action)}\n\nThe asking agent waits ${FORWARDED_ASK_TIMEOUT_MS / 1000} seconds for an answer.`;
 }
 
+/** Dialog title when the classifier soft-denied an action and the user may approve it. */
+export const SOFT_DENY_DIALOG_TITLE = "Auto mode wants your approval";
+
+/** Title of a soft-deny dialog shown in an ancestor's UI on behalf of a subagent. */
+export function forwardedSoftDenyTitle(agentId: string | undefined): string {
+  return `${SOFT_DENY_DIALOG_TITLE} for ${agentId ?? "a subagent"}`;
+}
+
+export function softDenyDialogMessage(tool: string, action: string, reason: string): string {
+  return `Auto mode would block this action. The classifier found a soft-deny match, not a hard deny, and you can override it.\n\nTool: ${tool}\n\nAction:\n${action}\n\nClassifier reason: ${reason}\n\nApprove this action?`;
+}
+
+/** Message of a forwarded soft-deny dialog; names the subagent and how long it waits. */
+export function forwardedSoftDenyMessage(
+  agentId: string | undefined,
+  tool: string,
+  action: string,
+  reason: string,
+): string {
+  return `${softDenyDialogMessage(tool, action, reason)}\n\n${agentId ?? "The subagent"} waits ${FORWARDED_ASK_TIMEOUT_MS / 1000} seconds for an answer.`;
+}
+
 /** Classifier note for a `permissions.ask` match that no user was asked about. */
 export function headlessAskNote(rule: string): string {
   return `A permissions.ask rule (${rule}) matched this action, but this session has no interactive UI, so no user approved it. The user marked actions like this as needing approval. Block it when the policy leaves any doubt.`;

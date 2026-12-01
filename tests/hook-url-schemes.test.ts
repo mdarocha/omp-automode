@@ -41,7 +41,10 @@ async function setup(options: {
 }
 
 test("default config allows built-in scheme reads locally and sends web, ssh and mixed reads to the classifier", async () => {
-	const harness = await setup({ decision: { decision: "block", tier: "soft_deny", reason: "no outbound reads" } });
+	const harness = await setup({
+		config: baseConfig({ softDenyAction: "block" }),
+		decision: { decision: "block", tier: "soft_deny", reason: "no outbound reads" },
+	});
 
 	assert.equal(await harness.call("read", { path: "skill://github" }), undefined);
 	assert.equal(harness.classifierCalls, 0);

@@ -45,6 +45,12 @@ export type LogConfig = {
  */
 export type HeadlessAskMode = "parent" | "classifier" | "block";
 
+/**
+ * What a classifier `soft_deny` block does: `ask` shows the user a dialog and
+ * runs the call only if they approve it, `block` blocks it.
+ */
+export type SoftDenyAction = "ask" | "block";
+
 export type AutoModeSettings = {
   enabled?: boolean;
   classifierModel?: string;
@@ -65,6 +71,8 @@ export type AutoModeSettings = {
   headlessAsk?: HeadlessAskMode;
   /** When true, OMP's Agent Hub lists an `<agent>-automode` advisor entry per session (default false). */
   agentHub?: boolean;
+  /** What a classifier `soft_deny` block does: ask the user or block (default `ask`). */
+  softDenyAction?: SoftDenyAction;
   /** Path glob patterns (file tools) that are always denied before the classifier. Supports `~` and `*` (matches any characters, including `/`). */
   deniedPaths?: unknown;
   /** When true, bash commands that are provably pure reads skip the classifier. Never read from shared project config. */
@@ -120,6 +128,7 @@ export type EffectiveConfig = {
   allowInsideWorkingDirectory: boolean;
   headlessAsk: HeadlessAskMode;
   agentHub: boolean;
+  softDenyAction: SoftDenyAction;
   deniedPaths: string[];
   allowReadOnlyBash: boolean;
   readOnlyRoots: string[];
@@ -177,7 +186,8 @@ export type DecisionKind =
   | "read-only-root"
   | "inside-working-directory"
   | "url-scheme"
-  | "tool-command";
+  | "tool-command"
+  | "soft-deny-approved";
 
 /**
  * Why a classifier call failed closed. `rate-limit`, `timeout`, `auth`,

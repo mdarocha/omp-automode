@@ -21,8 +21,9 @@ For each Pi `tool_call` event, the extension does this:
 13. For a configured `typesafe/jev-*` classifier, evaluate typed policy questions in one native request.
 14. Otherwise, under `classifierStrategy: "hybrid"` (OMP only), ask a calibrated native judge from the `judge` role chain. It can only approve; a confident approval allows the call.
 15. Otherwise, run the detailed review directly (`detailed`, or `hybrid` after the judge), or the one-token conservative filter followed by structured review when requested (`staged`, the default).
-16. Persist state and update the UI status and denial history.
-17. After an allowed `bash` or `write` call returns without an error, record the paths it created (see [Paths created by this session](#paths-created-by-this-session)).
+16. If the classifier blocks with tier `soft_deny`, reports no failure, and `softDenyAction` is `ask`, ask the user, in the session's own UI or, with `headlessAsk: "parent"`, in the nearest ancestor session that has one. An approval allows the call. A decline, a timeout, an error, or nobody to ask blocks it with the classifier's reason. See [Soft denials](#soft-denials).
+17. Persist state and update the UI status and denial history.
+18. After an allowed `bash` or `write` call returns without an error, record the paths it created (see [Paths created by this session](#paths-created-by-this-session)).
 
 The default posture is fail-closed. If model resolution, authentication, a classifier call, or response parsing fails, pi-automode blocks the action.
 
@@ -77,7 +78,7 @@ flowchart TD
   N0 -- yes --> JV[Evaluate typed policy questions]
   JV --> JV0{Valid answers allow action?}
   JV0 -- yes --> Q
-  JV0 -- no or error --> R
+  JV0 -- no or error --> R0
   N0 -- no --> NJ{hybrid and a calibrated native judge?}
   NJ -- confident approval --> Q
   NJ -- doubtful, no calibrated judge, or error --> ND[Run detailed review]
@@ -89,7 +90,12 @@ flowchart TD
   O -- review --> P[Request classifier_decision tool call]
   P --> P1{Valid allow decision tool call?}
   P1 -- yes --> Q
-  P1 -- no or error --> R[Block with classifier reason]
+  P1 -- no or error --> R0
+  R0{Soft denial, no failure, softDenyAction ask?}
+  R0 -- no --> R[Block with classifier reason]
+  R0 -- yes --> R1{"Ask user: own UI, or ancestor UI under headlessAsk parent"}
+  R1 -- approved --> Q
+  R1 -- declined, timed out, error, or nobody to ask --> R
 
   X --> S[Persist state and update UI]
   F1 --> S
@@ -511,6 +517,19 @@ Classifier response did not contain a valid classifier decision tool call; auto 
 
 If the model call throws, pi-automode blocks the action immediately. It uses a classifier failure message.
 
+## Soft denials
+
+A classifier `block` carries one of the tiers `hard_deny`, `soft_deny`, or `none`. When the tier is `soft_deny`, the decision has no `failure`, and `softDenyAction` is `ask` (the default), pi-automode asks the user before it blocks:
+
+- A session with its own UI shows a dialog titled "Auto mode wants your approval". It names the tool and the action summary and quotes the classifier's reason.
+- A session without a UI follows `headlessAsk`. With `parent`, the same dialog opens in the nearest ancestor session of the same process that has a UI. Its title names the asking agent, and the asking call waits 25 seconds. With `block` or `classifier`, nobody is asked and the call stays blocked, because the classifier has already given its verdict.
+- An approval runs the call. It is logged with kind `soft-deny-approved` and the reason `User approved soft-deny: <classifier reason>`. For a `bash` call, the tool commands it runs skip the classifier, as after a classifier allow.
+- A decline, a timeout, an abort, an error from the ancestor's UI, or a missing ancestor blocks the call. A decline or timeout is logged as a `classifier` block, and its reason adds that the user declined or did not answer.
+
+A `hard_deny`, a block with tier `none`, a classifier failure (kind `classifier-unavailable`), the deterministic hard-deny and path checks, and `permissions.deny` never ask. No path approves a soft denial automatically, and the classifier is not given a tool that can ask. The extension asks through the host UI itself.
+
+The state counts the classifier's verdict: an approved soft denial increments `classifierDenied`, not `classifierAllowed` or `blockedActions`. The answer is not transcript evidence, so the classifier judges a similar later action again.
+
 ## Agent behavior after a blocked tool call
 
 Pi converts a blocked hook response into an error result and does not run the tool. Pi-automode does not set `terminate: true`, so Pi can request the next model response.
@@ -523,7 +542,7 @@ The result states that the tool did not run and preserves the denial reason. The
 
 The guidance lists known rewrites for deterministic false positives, and the block message mentions the exception only for deterministic hard-deny blocks. A rewrite runs through every check again. For example, after an unresolved directory change the agent may retry once with absolute paths. The hard-deny checks resolve them and still block an auto-mode control, a shell profile, SSH `authorized_keys`, or a root, home, or system path; other targets, such as `.git` files, go to the classifier.
 
-Independent work can continue. Interactive approval stays limited to configured `permissions.ask` rules. Classifier denials stay final, and so do deterministic denials apart from the listed rewrites.
+Independent work can continue. Interactive approval stays limited to configured `permissions.ask` rules and classifier soft denials (see [Soft denials](#soft-denials)). Classifier hard denials stay final, and so do deterministic denials apart from the listed rewrites. A declined soft denial states that the user declined, and the agent must not retry an equivalent action.
 
 These instructions decrease ambiguity in the model context. They do not guarantee that each model will follow the instructions.
 
