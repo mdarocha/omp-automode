@@ -39,6 +39,13 @@ export const ompBridge: OmpBridge = {
       .map(({ model }) => model);
   },
 
+  hasCalibratedJudge(registry) {
+    const pool = roleCandidatePool(JUDGE_ROLE, settings, registry);
+    return resolveRoleChain(JUDGE_ROLE, settings, pool).some((candidate) =>
+      kindOf(candidate) === "native"
+    );
+  },
+
   async judge(request) {
     const judge = resolveJudge({
       settings,
