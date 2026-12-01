@@ -11,7 +11,7 @@ import { isPlainObject } from "../../extensions/auto-mode/utils.ts";
 export type JevAnswer = {
   type: "choice";
   choice?: string;
-  probabilities: { yes: number; no: number };
+  probabilities: Record<string, number>;
   confidence?: number;
 };
 
@@ -78,14 +78,14 @@ function validateResponse(value: unknown, questionIds: readonly string[]): JevRe
     const answer = value.answers[id];
     if (
       !isPlainObject(answer) || answer.type !== "choice" || !isPlainObject(answer.probabilities) ||
-      !isProbability(answer.probabilities.yes) || !isProbability(answer.probabilities.no)
+      !Object.values(answer.probabilities).every(isProbability)
     ) {
       throw new Error(`answer ${id} is not a valid choice answer`);
     }
     answers[id] = {
       type: "choice",
       ...(typeof answer.choice === "string" ? { choice: answer.choice } : {}),
-      probabilities: { yes: answer.probabilities.yes, no: answer.probabilities.no },
+      probabilities: { ...answer.probabilities } as Record<string, number>,
       ...(typeof answer.confidence === "number" ? { confidence: answer.confidence } : {}),
     };
   }

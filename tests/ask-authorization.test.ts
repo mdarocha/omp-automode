@@ -5,7 +5,7 @@ import {
 	createPiAutomode,
 	defaultClassifyAction,
 } from "../extensions/auto-mode.ts";
-import { baseConfig, createFakeCtx, createFakePi } from "./test-helpers.ts";
+import { baseConfig, createFakeCtx, createFakePi, outcomeResponse } from "./test-helpers.ts";
 
 const QUESTION =
 	"May I modify existing files under src/** in /work/parser for the parser task, without deleting files?";
@@ -217,13 +217,7 @@ test("Jev receives verified ask authorization in its classifier context", async 
 		if (body && typeof body === "object" && "state" in body && body.state && typeof body.state === "object" && "context" in body.state) {
 			context = body.state.context;
 		}
-		const answers = Object.fromEntries(["hard_deny", "soft_deny", "allow_exception", "direct_authorization"].map((key) => [key, {
-			type: "choice",
-			choice: key === "soft_deny" || key === "direct_authorization" ? "yes" : "no",
-			probabilities: { yes: 0.5, no: 0.5 },
-			confidence: 0.9,
-		}]));
-		return Response.json({ model: "jev-1.13.0", answers, usage: { input_tokens: 1, output_tokens: 0 } });
+		return Response.json(outcomeResponse({ allow: 0.9, needs_user_approval: 0.07, hard_deny: 0.03 }, "jev-1.13.0"));
 	});
 	const entries = [...askTurn("ask-1"), askResult("ask-1"), ...await recordAskAnswer(singleAnswer())];
 
@@ -234,7 +228,7 @@ test("Jev receives verified ask authorization in its classifier context", async 
 		"",
 	);
 
-	assert.equal(result.tier, "explicit_intent");
+	assert.equal(result.decision, "allow");
 	assert.equal(typeof context, "string");
 	const evidence = String(context).match(/<classifier-transcript>\n([\s\S]*?)\n<\/classifier-transcript>/);
 	assert.ok(evidence, String(context));

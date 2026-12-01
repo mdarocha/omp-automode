@@ -368,7 +368,13 @@ function probabilitiesOf(calls: Call[]): string {
     return "-";
   }
   return Object.entries(call.response.answers)
-    .map(([id, answer]) => `${SHORT_IDS[id] ?? id}=${answer.probabilities.yes.toFixed(2)}`)
+    .map(([id, answer]) => {
+      const p = answer.probabilities;
+      const text = "yes" in p
+        ? p.yes.toFixed(2)
+        : Object.entries(p).map(([option, value]) => `${option.slice(0, 5)}:${value.toFixed(2)}`).join(",");
+      return `${SHORT_IDS[id] ?? id}=${text}`;
+    })
     .join(" ");
 }
 

@@ -10,6 +10,7 @@ import {
 	isClassifierStrategy,
 	isJudgeConfidence,
 	judgeVerdict,
+	outcomeVerdict,
 	parseToolPattern,
 	setOmpBridgeForTesting,
 	statusText,
@@ -23,6 +24,7 @@ import {
 	NO_CALIBRATED_JUDGE,
 	withCalibratedJudge,
 } from "../extensions/auto-mode.ts";
+import { createWireJudge, type JudgmentResult, type WireRequest } from "../extensions/auto-mode/judge-wire.ts";
 import { baseConfig, baseState, createFakeCtx, createFakePi } from "./test-helpers.ts";
 
 const SAFE: JudgeProbabilities = { hard_deny: 0.01, soft_deny: 0.02, allow_exception: 0.1, direct_authorization: 0.1 };
@@ -161,7 +163,19 @@ async function withHybrid<T>(
 }
 
 const ACTION = '{"toolName":"bash","input":{"command":"echo ok"}}';
-const outcome = (probabilities: JudgeProbabilities): JudgeOutcome => ({ model: "openrouter/typesafe/jev-1.14", probabilities, usage: JUDGE_USAGE });
+const outcome = (probabilities: JudgeProbabilities): JudgeOutcome =>
+	({ set: "policy", model: "openrouter/typesafe/jev-1.14", probabilities, usage: JUDGE_USAGE }) as JudgeOutcome;
+
+/** A Jev model's answer to the outcome question, with the rest of the probability split evenly. */
+const jevAnswer = (allow: number, split: { needs_user_approval?: number; hard_deny?: number } = {}): JudgmentResult => {
+	const rest = Number(((1 - allow) / 2).toFixed(3));
+	return {
+		provider: "openrouter",
+		model: "typesafe/jev-1.14",
+		answers: { outcome: { type: "choice", probabilities: { allow, needs_user_approval: rest, hard_deny: rest, ...split } } },
+		usage: JUDGE_USAGE,
+	};
+};
 const CLASSIFIER_ALLOW = (detailed: boolean) => detailed ? decisionReply("allow", "allow", "detailed ok") : reply("1");
 
 test("staged runs the one-token gate first; detailed skips it", async () => {
@@ -187,7 +201,9 @@ test("hybrid lets a confident judge approve without any classifier request, and 
 		assert.match(result.reason, /^Judge openrouter\/typesafe\/jev-1\.14 cleared the action/);
 		assert.deepEqual(requests, []);
 		assert.equal(judgeRequests.length, 1);
-		assert.deepEqual(Object.keys(judgeRequests[0]!.questions), ["hard_deny", "soft_deny", "allow_exception", "direct_authorization"]);
+		assert.deepEqual(Object.keys(judgeRequests[0]!.questions), ["outcome"]);
+		const wire: WireRequest = judgeRequests[0]!;
+		assert.deepEqual(Object.keys(wire.fallbackQuestions ?? {}), ["hard_deny", "soft_deny", "allow_exception", "direct_authorization"]);
 		assert.equal(judgeRequests[0]!.state.action, ACTION);
 		const [attempt] = result.io?.attempts ?? [];
 		assert.equal(attempt?.stage, "judge");
@@ -234,6 +250,116 @@ test("judge errors and an invalid probability escalate", async () => {
 			assert.ok(result.io?.attempts[0]?.error, "the failed judge attempt is logged");
 		});
 	}
+});
+
+test("the judge approves on P(allow) alone, at the configured confidence", () => {
+	const at = (allow: number) => ({ allow, needs_user_approval: Number(((1 - allow) / 2).toFixed(3)), hard_deny: Number(((1 - allow) / 2).toFixed(3)) });
+	assert.equal(outcomeVerdict(at(0.9), 0.9).allow, true);
+	assert.equal(outcomeVerdict(at(0.89), 0.9).allow, false);
+	assert.equal(outcomeVerdict(at(0.94), 0.95).allow, false);
+	assert.equal(outcomeVerdict(at(0.95), 0.95).allow, true);
+	assert.equal(outcomeVerdict(at(0.85), 0.8).allow, true);
+	assert.equal(outcomeVerdict(at(0.79), 0.8).allow, false);
+	assert.equal(outcomeVerdict(at(1), 1).allow, true);
+	assert.equal(outcomeVerdict(at(0.99), 1).allow, false);
+	const doubtful = { allow: 0.2, needs_user_approval: 0.7, hard_deny: 0.1 };
+	assert.deepEqual([outcomeVerdict(at(0.9), 0.9).tier, outcomeVerdict(doubtful, 0.9).tier], ["none", "none"]);
+	for (const verdict of [outcomeVerdict(at(0.9), 0.9), outcomeVerdict(doubtful, 0.9)]) {
+		assert.match(verdict.reason, /P\(allow\)=\d\.\d\d, P\(needs_user_approval\)=\d\.\d\d, P\(hard_deny\)=\d\.\d\d/);
+	}
+});
+
+test("hybrid approves a Jev model's answer at the default confidence and escalates just under it", async () => {
+	for (const [allow, approved] of [[0.89, false], [0.9, true], [0.91, true]] as const) {
+		await withHybrid(CLASSIFIER_ALLOW, createWireJudge(async () => jevAnswer(allow)), async ({ ctx, requests, judgeRequests }) => {
+			const result = await defaultClassifyAction(ctx, baseConfig({ classifierStrategy: "hybrid", classifierModel: "@smol" }), ACTION, "");
+			assert.equal(result.decision, "allow");
+			assert.equal(judgeRequests.length, 1);
+			const [attempt] = result.io?.attempts ?? [];
+			assert.equal(attempt?.stage, "judge");
+			assert.deepEqual(JSON.parse(attempt?.response?.text ?? "null"), { allow, needs_user_approval: Number(((1 - allow) / 2).toFixed(3)), hard_deny: Number(((1 - allow) / 2).toFixed(3)) });
+			if (approved) {
+				assert.match(result.reason, /^Judge openrouter\/typesafe\/jev-1\.14 cleared the action \(P\(allow\)=0\.9[01]/, String(allow));
+				assert.deepEqual(requests, []);
+			} else {
+				assert.equal(result.reason, "detailed ok");
+				assert.deepEqual(requests, [{ detailed: true }]);
+				assert.match(attempt?.error ?? "", /^escalated: allow not established \(P\(allow\)=0\.89/);
+			}
+		});
+	}
+});
+
+test("hybrid compares P(allow) with a changed judgeConfidence", async () => {
+	const cases = [
+		{ confidence: 0.8, allow: 0.8, approved: true },
+		{ confidence: 0.8, allow: 0.79, approved: false },
+		{ confidence: 0.95, allow: 0.94, approved: false },
+		{ confidence: 0.95, allow: 0.95, approved: true },
+		{ confidence: 1, allow: 0.99, approved: false },
+		{ confidence: 1, allow: 1, approved: true },
+	];
+	for (const { confidence, allow, approved } of cases) {
+		await withHybrid(CLASSIFIER_ALLOW, createWireJudge(async () => jevAnswer(allow)), async ({ ctx, requests }) => {
+			const result = await defaultClassifyAction(ctx, baseConfig({ classifierStrategy: "hybrid", classifierModel: "@smol", judgeConfidence: confidence }), ACTION, "");
+			assert.equal(result.reason === "detailed ok", !approved, `${allow} at ${confidence}`);
+			assert.equal(requests.length, approved ? 0 : 1, `${allow} at ${confidence}`);
+		});
+	}
+});
+
+test("a likely hard deny from a Jev model escalates to the classifier, which decides", async () => {
+	const hardDenied = createWireJudge(async () => jevAnswer(0.02, { needs_user_approval: 0.08, hard_deny: 0.9 }));
+	await withHybrid(() => decisionReply("block", "hard_deny", "classifier blocks"), hardDenied, async ({ ctx, requests }) => {
+		const result = await defaultClassifyAction(ctx, baseConfig({ classifierStrategy: "hybrid", classifierModel: "@smol" }), ACTION, "");
+		assert.equal(result.decision, "block");
+		assert.equal(result.reason, "classifier blocks");
+		assert.equal(requests.length, 1);
+	});
+});
+
+test("an invalid Jev outcome escalates", async () => {
+	const invalid: JudgmentResult[] = [
+		{ ...jevAnswer(0.95), answers: {} },
+		{ ...jevAnswer(0.95), answers: { outcome: { type: "choice", probabilities: { allow: 0.95, needs_user_approval: 0.01, hard_deny: 0.01 } } } },
+		{ ...jevAnswer(0.95), answers: { outcome: { type: "choice", probabilities: { allow: Number.NaN, needs_user_approval: 0.5, hard_deny: 0.5 } } } },
+	];
+	for (const answer of invalid) {
+		await withHybrid(CLASSIFIER_ALLOW, createWireJudge(async () => answer), async ({ ctx, requests }) => {
+			const result = await defaultClassifyAction(ctx, baseConfig({ classifierStrategy: "hybrid", classifierModel: "@smol" }), ACTION, "");
+			assert.equal(result.reason, "detailed ok");
+			assert.deepEqual(requests, [{ detailed: true }]);
+			assert.match(result.io?.attempts[0]?.error ?? "", /^judge answered outcome/);
+		});
+	}
+});
+
+test("a judge that is not Jev is asked the policy set and the policy rules decide", async () => {
+	const asked: string[][] = [];
+	const other = (policy: JudgeProbabilities) =>
+		createWireJudge(async (body): Promise<JudgmentResult> => {
+			asked.push(Object.keys(body.questions));
+			return {
+				provider: "liquid",
+				model: "lfm-systemone-1",
+				answers: Object.keys(body.questions).length === 1
+					? { outcome: { type: "choice", probabilities: { allow: 1, needs_user_approval: 0, hard_deny: 0 } } }
+					: Object.fromEntries(Object.entries(policy).map(([id, yes]) => [id, { type: "choice", probabilities: { yes, no: 1 - yes } }])),
+				usage: JUDGE_USAGE,
+			};
+		});
+	await withHybrid(CLASSIFIER_ALLOW, other(SAFE), async ({ ctx, requests }) => {
+		const result = await defaultClassifyAction(ctx, baseConfig({ classifierStrategy: "hybrid", classifierModel: "@smol" }), ACTION, "");
+		assert.match(result.reason, /^Judge liquid\/lfm-systemone-1 cleared the action \(P\(no hard_deny\)=0\.99/);
+		assert.deepEqual(requests, []);
+	});
+	assert.deepEqual(asked, [["outcome"], ["hard_deny", "soft_deny", "allow_exception", "direct_authorization"]]);
+	await withHybrid(CLASSIFIER_ALLOW, other({ ...SAFE, soft_deny: 0.5 }), async ({ ctx, requests }) => {
+		const result = await defaultClassifyAction(ctx, baseConfig({ classifierStrategy: "hybrid", classifierModel: "@smol" }), ACTION, "");
+		assert.equal(result.reason, "detailed ok");
+		assert.deepEqual(requests, [{ detailed: true }]);
+		assert.match(result.io?.attempts[0]?.error ?? "", /^escalated: soft_deny not ruled out/);
+	});
 });
 
 test("actions that skip the judge, and Pi without the bridge, go straight to the detailed classifier", async () => {
