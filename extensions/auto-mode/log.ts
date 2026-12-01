@@ -43,7 +43,7 @@ export function decisionStage(
 ): DecisionStage | undefined {
   if (
     kind === "classifier" || kind === "classifier-unavailable" ||
-    kind === "soft-deny-approved"
+    kind === "soft-deny-approved" || kind === "soft-deny-remembered"
   ) {
     return classifierStage === undefined
       ? undefined

@@ -187,7 +187,8 @@ export type DecisionKind =
   | "inside-working-directory"
   | "url-scheme"
   | "tool-command"
-  | "soft-deny-approved";
+  | "soft-deny-approved"
+  | "soft-deny-remembered";
 
 /**
  * Why a classifier call failed closed. `rate-limit`, `timeout`, `auth`,
@@ -263,6 +264,23 @@ export type ClassificationDecision = {
   reason: string;
   /** Set only when the classifier failed closed instead of judging the action. */
   failure?: ClassifierFailure;
+  /**
+   * `soft_deny` blocks only: a short description of the soft-denied effect the
+   * user would approve. Absent with `askUser` set means the classifier gave no
+   * scope (Jev), and the caller uses the concrete action summary.
+   */
+  approvalScope?: string;
+  /**
+   * `soft_deny` blocks only: whether the user may be asked. True when the action
+   * plausibly serves the request and only explicit authorization is missing.
+   */
+  askUser?: boolean;
+};
+
+/** The user's answers to soft-deny dialogs in this session, as normalized scopes, oldest first. */
+export type SoftDenyAnswers = {
+  approved: readonly string[];
+  declined: readonly string[];
 };
 
 /** One classifier attempt: the raw model response (or error) and parsed decision. */
@@ -372,6 +390,8 @@ export type ClassifyHints = {
   notes?: string[];
   /** Skip the judge stage: the action was forced to review (`permissions.ask`) or is an `eval`. */
   skipJudge?: boolean;
+  /** The user's soft-deny dialog answers; shown to the classifier after the transcript. */
+  answers?: SoftDenyAnswers;
 };
 
 /** The auto-mode controls running in this process. Self-protection rules cover exactly these. */

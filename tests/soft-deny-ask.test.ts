@@ -18,7 +18,13 @@ import {
 import { baseConfig, createFakeCtx, createFakePi } from "./test-helpers.ts";
 
 const SOFT_REASON = "git push to main is outside the authorized scope";
-const SOFT_DENY: ClassifyResult = { decision: "block", tier: "soft_deny", reason: SOFT_REASON };
+const SOFT_DENY: ClassifyResult = {
+	decision: "block",
+	tier: "soft_deny",
+	reason: SOFT_REASON,
+	approvalScope: "push to main of the current repository",
+	askUser: true,
+};
 const CALL = { toolName: "bash", input: { command: "git push origin main" } };
 const APPROVED_KIND = "soft-deny-approved";
 

@@ -17,6 +17,7 @@ export const AUTOMODE_SUBCOMMANDS: readonly AutocompleteItem[] = [
   { value: "defaults", label: "defaults", description: "Show the built-in rules" },
   { value: "reload", label: "reload", description: "Reload config and clear classifier cooldowns" },
   { value: "reset", label: "reset", description: "Reset counters and denial history" },
+  { value: "forget-approvals", label: "forget-approvals", description: "Forget this session's remembered soft-deny answers" },
 ];
 
 /** A `/automode model` argument offered as a completion. */

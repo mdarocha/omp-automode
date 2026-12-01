@@ -7,6 +7,7 @@
  */
 
 export * from "./auto-mode/agent-hub.ts";
+export * from "./auto-mode/approvals.ts";
 export * from "./auto-mode/ask-forwarding.ts";
 export * from "./auto-mode/classifier.ts";
 export * from "./auto-mode/classifier-errors.ts";

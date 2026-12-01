@@ -22,6 +22,16 @@ import {
   hubAgentIdentity,
 } from "./agent-hub.ts";
 import {
+  APPROVALS_ENTRY,
+  emptyAnswers,
+  normalizeScope,
+  rememberAnswer,
+  type RememberedAnswers,
+  restoreAnswers,
+  sanitizeScope,
+  snapshotAnswers,
+} from "./approvals.ts";
+import {
   agentIdOf,
   ASK_DIALOG_TITLE,
   askDialogMessage,
@@ -35,6 +45,9 @@ import {
   registerAskSession,
   releaseAskSession,
   type SessionRecord,
+  SOFT_DENY_ALLOW_ONCE,
+  SOFT_DENY_ALLOW_SESSION,
+  SOFT_DENY_DENY,
   SOFT_DENY_DIALOG_TITLE,
   softDenyDialogMessage,
 } from "./ask-forwarding.ts";
@@ -172,7 +185,7 @@ import type {
   HeadlessAskMode,
   SettingUpdate,
 } from "./types.ts";
-import { safeJson, truncateMiddle } from "./utils.ts";
+import { safeJson, truncateMiddle, wasTruncated } from "./utils.ts";
 
 const INSPECT_TOOL = "automode_inspect";
 const INSPECTION_ALLOW_REASON = "Extension-owned read-only inspection tool";
@@ -271,18 +284,52 @@ type LogCtx = {
   resolvedModel?: string;
 };
 
-type AskDialog = { title: string; message: string };
+/** One option of a select dialog, and whether picking it approves the action. */
+type AskChoice = { label: string; approves: boolean };
+
+/** `choices` make a select dialog; without them, or where the UI has no select, a confirm. */
+type AskDialog = { title: string; message: string; choices?: readonly AskChoice[] };
+
+const SOFT_DENY_CHOICES: readonly AskChoice[] = [
+  { label: SOFT_DENY_ALLOW_ONCE, approves: true },
+  { label: SOFT_DENY_ALLOW_SESSION, approves: true },
+  { label: SOFT_DENY_DENY, approves: false },
+];
+/** For a scope that cannot be remembered, "for this session" would be a promise nothing keeps. */
+const SOFT_DENY_CHOICES_UNREMEMBERED: readonly AskChoice[] = [
+  SOFT_DENY_CHOICES[0]!,
+  SOFT_DENY_CHOICES[2]!,
+];
 
 /**
- * What asking the user came to. `no-ui` means no session that may be asked
+ * What asking the user came to. `choice` is the option picked in a select
+ * dialog; a confirm has none. `no-ui` means no session that may be asked
  * has a UI, which `headlessAsk` decides; the caller words that block itself.
  */
 type UserAnswer =
-  | { status: "approved" }
-  | { status: "declined" }
+  | { status: "approved"; choice?: string }
+  | { status: "declined"; choice?: string }
   | { status: "timed-out" }
   | { status: "no-ui" }
   | { status: "error"; message: string };
+
+/** Show `dialog` in `ui`: a select when the dialog has choices and the UI offers one, else a confirm. An unlisted answer declines. */
+async function showDialog(
+  ui: ExtensionContext["ui"],
+  dialog: AskDialog,
+  signal: AbortSignal | undefined,
+): Promise<{ approved: boolean; choice?: string }> {
+  if (dialog.choices && typeof ui.select === "function") {
+    const picked = await ui.select(
+      `${dialog.title}\n\n${dialog.message}`,
+      dialog.choices.map(({ label }) => label),
+      { signal },
+    );
+    const chosen = dialog.choices.find(({ label }) => label === picked);
+    return { approved: chosen?.approves === true, choice: chosen?.label };
+  }
+  return { approved: await ui.confirm(dialog.title, dialog.message, { signal }) };
+}
 
 /** Append one `decision` entry with the call's timing, stage, agent, and failure details. */
 function appendDecision(
@@ -417,6 +464,10 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
     let config: EffectiveConfig = loadResult.config;
     let configDiagnostics: string[] = loadResult.diagnostics;
     let state: AutoModeState = initialState();
+    // The user's soft-deny dialog answers for this session, restored from its entries.
+    let softDenyAnswers: RememberedAnswers = emptyAnswers();
+    // Soft-deny dialogs are asked one at a time, so a call queued behind the same scope sees the answer to it.
+    let softDenyTurn: Promise<void> = Promise.resolve();
     let enabledOverride: EnabledOverride = {};
     let sessionRegistration: SessionRegistration | undefined;
     let loadedContext = "";
@@ -466,6 +517,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       configDiagnostics = loadResult.diagnostics;
       const restored = restoreState(ctx);
       state = restored.state;
+      softDenyAnswers = restoreAnswers(ctx);
       pendingCreations.clear();
       sessionRegistration?.unregister();
       sessionRegistration = registerSession(ctx, restored.enabledOverride);
@@ -568,6 +620,14 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         ...state,
         enabledOverride: enabledOverride.value,
       } satisfies PersistedState);
+    }
+
+    function persistAnswers(): void {
+      // See `persist`: a first-use session keeps its answers in memory.
+      if (sessionInit === "first-use") {
+        return;
+      }
+      pi.appendEntry(APPROVALS_ENTRY, snapshotAnswers(softDenyAnswers));
     }
 
     function updateUi(ctx: ExtensionContext): void {
@@ -769,10 +829,8 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       forwarded: (agentId: string | undefined) => AskDialog,
     ): Promise<UserAnswer> {
       if (ctx.hasUI) {
-        const allowed = await ctx.ui.confirm(local.title, local.message, {
-          signal: ctx.signal,
-        });
-        return { status: allowed ? "approved" : "declined" };
+        const { approved, choice } = await showDialog(ctx.ui, local, ctx.signal);
+        return { status: approved ? "approved" : "declined", choice };
       }
       const ancestor = headlessAsk === "parent"
         ? findAskingAncestor(ctx)
@@ -789,15 +847,15 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       }, FORWARDED_ASK_TIMEOUT_MS);
       try {
         const { title, message } = forwarded(agentIdOf(ctx));
-        const allowed = await ancestor.ui.confirm(title, message, {
-          signal: ctx.signal
-            ? AbortSignal.any([ctx.signal, dialog.signal])
-            : dialog.signal,
-        });
-        if (allowed) {
-          return { status: "approved" };
+        const { approved, choice } = await showDialog(
+          ancestor.ui,
+          { title, message, choices: local.choices },
+          ctx.signal ? AbortSignal.any([ctx.signal, dialog.signal]) : dialog.signal,
+        );
+        if (approved) {
+          return { status: "approved", choice };
         }
-        return { status: timedOut ? "timed-out" : "declined" };
+        return { status: timedOut ? "timed-out" : "declined", choice };
       } catch (error) {
         // Fail closed: an ancestor whose UI is gone cannot approve.
         return {
@@ -807,6 +865,21 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       } finally {
         clearTimeout(deadline);
         pendingAsks.delete(dialog);
+      }
+    }
+
+    /** Run `run` once the soft-deny dialogs queued before it have settled. */
+    async function inSoftDenyTurn<T>(run: () => Promise<T>): Promise<T> {
+      const previous = softDenyTurn;
+      let done!: () => void;
+      softDenyTurn = new Promise<void>((resolve) => {
+        done = resolve;
+      });
+      await previous;
+      try {
+        return await run();
+      } finally {
+        done();
       }
     }
 
@@ -1416,6 +1489,11 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
             // An accepted ask rule demands full classifier review, and eval
             // runs arbitrary code a probability cannot vouch for.
             skipJudge: askRequiresClassifier || event.toolName === EVAL_TOOL,
+            // Answers matter only where a soft denial can still be asked about.
+            ...(cfg.softDenyAction === "ask" &&
+                softDenyAnswers.approved.size + softDenyAnswers.declined.size > 0
+              ? { answers: snapshotAnswers(softDenyAnswers) }
+              : {}),
           },
           describeActiveControls(ctx.cwd, [globalConfig.activePath]),
         );
@@ -1461,50 +1539,108 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       // tier, never reach the user.
       let reason = decision.reason;
       if (decision.tier === "soft_deny" && cfg.softDenyAction === "ask") {
-        const answer = await askUser(
-          ctx,
-          cfg.headlessAsk,
-          {
-            title: SOFT_DENY_DIALOG_TITLE,
-            message: softDenyDialogMessage(
-              event.toolName,
-              summary,
-              decision.reason,
-            ),
-          },
-          (agentId) => ({
-            title: forwardedSoftDenyTitle(agentId),
-            message: forwardedSoftDenyMessage(
-              agentId,
-              event.toolName,
-              summary,
-              decision.reason,
-            ),
-          }),
-        );
-        if (answer.status === "approved") {
-          if (bashAnalysis !== undefined && event.toolCallId) {
-            rememberBashCommands(event.toolCallId, bashAnalysis);
-          }
-          return allow(
-            ctx,
-            "soft-deny-approved",
-            `User approved soft-deny: ${decision.reason}`,
-            event.toolName,
-            summary,
-            logCtx,
-          );
-        }
         // The agent must be able to tell the user said no from a policy block.
         const base = decision.reason.replace(TRAILING_PERIODS, "");
-        if (answer.status === "declined") {
-          reason = `${base}. User declined when asked for approval.`;
-        } else if (answer.status === "timed-out") {
-          reason = `${base}. No answer from the parent session within ${
-            FORWARDED_ASK_TIMEOUT_MS / 1000
-          }s when asked for approval.`;
-        } else if (answer.status === "error") {
-          reason = `${base}. Could not ask the parent session for approval: ${answer.message}`;
+        if (decision.askUser !== true) {
+          reason = `${base}. The user was not asked: the classifier found no sign that this action serves what the user asked for.`;
+        } else {
+          // Jev gives no scope of its own, so the concrete action is the scope.
+          const scope = decision.approvalScope ?? summary;
+          // `safeJson` shortens long inputs, so a truncated summary can match another action.
+          const rememberable = decision.approvalScope !== undefined || !wasTruncated(summary);
+          const key = normalizeScope(scope);
+          const remembered = (): "approved" | "declined" | undefined => {
+            if (!rememberable) {
+              return undefined;
+            }
+            return softDenyAnswers.declined.has(key)
+              ? "declined"
+              : softDenyAnswers.approved.has(key)
+              ? "approved"
+              : undefined;
+          };
+          const ask = async (): Promise<UserAnswer> => {
+            const answer = await askUser(
+              ctx,
+              cfg.headlessAsk,
+              {
+                title: SOFT_DENY_DIALOG_TITLE,
+                message: softDenyDialogMessage(
+                  scope,
+                  event.toolName,
+                  summary,
+                  decision.reason,
+                ),
+                choices: rememberable
+                  ? SOFT_DENY_CHOICES
+                  : SOFT_DENY_CHOICES_UNREMEMBERED,
+              },
+              (agentId) => ({
+                title: forwardedSoftDenyTitle(agentId),
+                message: forwardedSoftDenyMessage(
+                  agentId,
+                  scope,
+                  event.toolName,
+                  summary,
+                  decision.reason,
+                ),
+              }),
+            );
+            // Stored before the next queued dialog runs, so it can reuse the answer.
+            if (rememberable) {
+              if (
+                answer.status === "approved" &&
+                answer.choice === SOFT_DENY_ALLOW_SESSION
+              ) {
+                rememberAnswer(softDenyAnswers, "approved", scope);
+                persistAnswers();
+              } else if (
+                answer.status === "declined" && answer.choice === SOFT_DENY_DENY
+              ) {
+                rememberAnswer(softDenyAnswers, "declined", scope);
+                persistAnswers();
+              }
+            }
+            return answer;
+          };
+          const outcome = remembered() ??
+            await inSoftDenyTurn(async () => remembered() ?? await ask());
+          if (
+            outcome === "approved" ||
+            (typeof outcome === "object" && outcome.status === "approved")
+          ) {
+            if (bashAnalysis !== undefined && event.toolCallId) {
+              rememberBashCommands(event.toolCallId, bashAnalysis);
+            }
+            return typeof outcome === "string"
+              ? allow(
+                ctx,
+                "soft-deny-remembered",
+                `User approved "${sanitizeScope(scope)}" for this session: ${decision.reason}`,
+                event.toolName,
+                summary,
+                logCtx,
+              )
+              : allow(
+                ctx,
+                "soft-deny-approved",
+                `User approved soft-deny: ${decision.reason}`,
+                event.toolName,
+                summary,
+                logCtx,
+              );
+          }
+          if (outcome === "declined") {
+            reason = `${base}. The user already declined "${sanitizeScope(scope)}" in this session.`;
+          } else if (outcome.status === "declined") {
+            reason = `${base}. User declined when asked for approval.`;
+          } else if (outcome.status === "timed-out") {
+            reason = `${base}. No answer from the parent session within ${
+              FORWARDED_ASK_TIMEOUT_MS / 1000
+            }s when asked for approval.`;
+          } else if (outcome.status === "error") {
+            reason = `${base}. Could not ask the parent session for approval: ${outcome.message}`;
+          }
         }
       }
       return block(ctx, {
@@ -1683,6 +1819,12 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         ctx.ui.notify("pi-automode counters reset", "info");
         return;
       }
+      if (command === "forget-approvals") {
+        softDenyAnswers = emptyAnswers();
+        persistAnswers();
+        ctx.ui.notify("pi-automode forgot this session's soft-deny answers", "info");
+        return;
+      }
       if (command === "defaults") {
         ctx.ui.notify(
           safeJson(
@@ -1767,14 +1909,14 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       }
 
       ctx.ui.notify(
-        "Usage: /automode [status|on|off|reload|reset|defaults|config|denials|settings|model [provider/id|@role]]",
+        "Usage: /automode [status|on|off|reload|reset|forget-approvals|defaults|config|denials|settings|model [provider/id|@role]]",
         "error",
       );
     }
 
     pi.registerCommand("automode", {
       description:
-        "Control pi-automode: status, on, off, reload, reset, defaults, config, denials, settings, model",
+        "Control pi-automode: status, on, off, reload, reset, forget-approvals, defaults, config, denials, settings, model",
       getArgumentCompletions: (prefix) => automodeCompletions(prefix, classifierModelChoices),
       handler: handleAutomodeCommand,
     });

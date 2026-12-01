@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { sanitizeScope } from "./approvals.ts";
 
 /** Dialog title in a session that asks its own user. */
 export const ASK_DIALOG_TITLE = "Auto mode permission ask";
@@ -126,18 +127,25 @@ export function forwardedSoftDenyTitle(agentId: string | undefined): string {
   return `${SOFT_DENY_DIALOG_TITLE} for ${agentId ?? "a subagent"}`;
 }
 
-export function softDenyDialogMessage(tool: string, action: string, reason: string): string {
-  return `Auto mode would block this action. The classifier found a soft-deny match, not a hard deny, and you can override it.\n\nTool: ${tool}\n\nAction:\n${action}\n\nClassifier reason: ${reason}\n\nApprove this action?`;
+/** Options of the soft-deny select dialog. A confirm fallback offers only allow once or deny. */
+export const SOFT_DENY_ALLOW_ONCE = "Allow this time";
+export const SOFT_DENY_ALLOW_SESSION = "Allow for this session";
+export const SOFT_DENY_DENY = "Deny";
+
+/** The scope leads the dialog; the tool, the concrete action, and the classifier's reason follow as evidence. */
+export function softDenyDialogMessage(scope: string, tool: string, action: string, reason: string): string {
+  return `Allow auto mode to: ${sanitizeScope(scope)}?\n\nAuto mode would block this action. The classifier found a soft-deny match, not a hard deny, and you can override it.\n\nTool: ${tool}\n\nAction:\n${action}\n\nClassifier reason: ${reason}`;
 }
 
 /** Message of a forwarded soft-deny dialog; names the subagent and how long it waits. */
 export function forwardedSoftDenyMessage(
   agentId: string | undefined,
+  scope: string,
   tool: string,
   action: string,
   reason: string,
 ): string {
-  return `${softDenyDialogMessage(tool, action, reason)}\n\n${agentId ?? "The subagent"} waits ${FORWARDED_ASK_TIMEOUT_MS / 1000} seconds for an answer.`;
+  return `${softDenyDialogMessage(scope, tool, action, reason)}\n\n${agentId ?? "The subagent"} waits ${FORWARDED_ASK_TIMEOUT_MS / 1000} seconds for an answer.`;
 }
 
 /** Classifier note for a `permissions.ask` match that no user was asked about. */
