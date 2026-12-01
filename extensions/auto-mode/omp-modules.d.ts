@@ -11,6 +11,41 @@ declare module "@oh-my-pi/pi-coding-agent/config/model-resolver" {
     model: import("@earendil-works/pi-ai").Model<any>;
     explicit: boolean;
   }>;
+  /** Resolve a role value or selector (`provider/id`, `@role`, with an optional thinking suffix) against `pool`. */
+  export function resolveModelRoleValue(
+    roleValue: string | undefined,
+    pool: Array<import("@earendil-works/pi-ai").Model<any>>,
+    options?: { settings?: unknown },
+  ): { model?: import("@earendil-works/pi-ai").Model<any> };
+}
+
+declare module "@oh-my-pi/pi-coding-agent/session/retry-fallback-chains" {
+  /** What OMP reads to pick a fallback chain: the chains, role lookups, and the model registry. */
+  type ResolutionContext = {
+    chains: Record<string, string[]>;
+    getModelRole(role: string): string | undefined;
+    modelLookup: unknown;
+  };
+  /** `retry.fallbackChains` as the session applies it, with `default` copied onto roles without a chain. */
+  export function getRetryFallbackChains(settings: unknown): Record<string, string[]>;
+  export function formatRetryFallbackSelector(
+    model: import("@earendil-works/pi-ai").Model<any>,
+    thinkingLevel?: string,
+  ): string;
+  /** The chain key that owns `currentSelector`: an exact model key, then a provider wildcard, then a role. */
+  export function resolveRetryFallbackChainKey(
+    context: ResolutionContext,
+    currentSelector: string,
+    currentModel?: import("@earendil-works/pi-ai").Model<any>,
+    roleHint?: string,
+  ): string | undefined;
+  /** The selectors that follow `currentSelector` in chain `chainKey`, `provider/*` entries already expanded. */
+  export function findRetryFallbackCandidates(
+    context: ResolutionContext,
+    chainKey: string,
+    currentSelector: string,
+    currentModel?: import("@earendil-works/pi-ai").Model<any>,
+  ): Array<{ raw: string }>;
 }
 
 declare module "@oh-my-pi/pi-coding-agent/config/model-roles" {
@@ -25,7 +60,7 @@ declare module "@oh-my-pi/pi-coding-agent/config/model-roles" {
 }
 
 declare module "@oh-my-pi/pi-coding-agent/config/settings" {
-  export const settings: unknown;
+  export const settings: { getModelRole(role: string): string | undefined };
 }
 
 declare module "@oh-my-pi/pi-coding-agent/judgment" {

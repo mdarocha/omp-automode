@@ -206,11 +206,11 @@ test("provenance skips the project-local file while the project is untrusted", (
 		const globalPath = join(dir, "global.json");
 		const localPath = join(dir, PI_PROJECT_DIR, PROJECT_LOCAL_SETTINGS_FILE);
 		mkdirSync(join(localPath, ".."), { recursive: true });
-		writeFileSync(localPath, JSON.stringify({ autoMode: { classifierStrategy: "hybrid" } }));
+		writeFileSync(localPath, JSON.stringify({ autoMode: { classifierStrategy: "detailed" } }));
 
 		const result = withInline(undefined, () => loadEffectiveConfigWithDiagnostics(dir, false, globalPath));
 
 		assert.deepEqual(result.provenance?.classifierStrategy, { kind: "default" });
-		assert.equal(result.config.classifierStrategy, "staged");
+		assert.equal(result.config.classifierStrategy, "hybrid");
 	});
 });

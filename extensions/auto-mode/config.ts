@@ -14,10 +14,11 @@ import {
   DEFAULT_ALLOW,
   DEFAULT_ALLOW_INSIDE_WORKING_DIRECTORY,
   DEFAULT_ALLOW_READ_ONLY_BASH,
+  DEFAULT_CLASSIFIER_REASONING_LEVEL,
   DEFAULT_CLASSIFIER_TIMEOUT_MS,
   DEFAULT_CLASSIFY_READ_ONLY_TOOLS,
   DEFAULT_DENIED_PATHS,
-  DEFAULT_ENVIRONMENT,
+  defaultEnvironment,
   DEFAULT_FAST_CLASSIFIER_MAX_TOKENS,
   DEFAULT_HARD_DENY,
   DEFAULT_AGENT_HUB,
@@ -38,6 +39,7 @@ import {
   PROJECT_SHARED_SETTINGS_FILE,
   SOFT_DENY_ACTIONS,
 } from "./constants.ts";
+import type { ConfigRuntime } from "./locations.ts";
 import { parseClassifierSelector } from "./model.ts";
 import {
   CLASSIFIER_STRATEGIES,
@@ -650,10 +652,9 @@ function mergeLog(
 }
 
 /**
- * Validate `deniedPaths`: an array of non-empty path patterns. Unlike the
- * `$defaults` rule lists there is no built-in default list, so `$defaults` is
- * a no-op (accepted for consistency with the other rule lists) and omitting
- * it is not a diagnostic.
+ * Validate `deniedPaths`: an array of non-empty path patterns. As in the other
+ * rule lists, `$defaults` expands to the built-in credential stores and a
+ * non-empty list that omits it replaces them.
  */
 function validateDeniedPathsSetting(
   value: unknown,
@@ -684,6 +685,11 @@ function validateDeniedPathsSetting(
         `${source}: deniedPaths[${index}] "${entry}" can never match a resolved absolute path; start it with *, ~, $HOME, \${HOME}, or / (e.g. "**/${entry}")`,
       );
     }
+  }
+  if (value.length > 0 && !value.includes("$defaults")) {
+    diagnostics.push(
+      `${source}: deniedPaths omits "$defaults" and replaces the built-in deniedPaths rules`,
+    );
   }
 }
 
@@ -932,15 +938,18 @@ function enabledSourceOf(sources: SettingsSources): ConfigScope {
  *   `permissions.ask` but not `permissions.allow` or `autoMode`, so checked-in
  *   config can only add permission barriers;
  * - global, project-local, and inline `autoMode` settings combine additively across scopes;
- * - omitting `$defaults` in any scope for a rule list means "replace built-ins" for that list.
+ * - omitting `$defaults` in any scope for a rule list means "replace built-ins" for that list;
+ * - `runtime` picks the `environment` defaults: OMP adds its agent coordination entries.
  */
 export function buildEffectiveConfigFromSources(
   sources: SettingsSources = {},
+  runtime: ConfigRuntime = "pi",
 ): EffectiveConfig {
   let config: EffectiveConfig = {
     enabled: true,
     classifyReadOnlyTools: DEFAULT_CLASSIFY_READ_ONLY_TOOLS,
     classifierStrategy: DEFAULT_CLASSIFIER_STRATEGY,
+    classifierReasoningLevel: DEFAULT_CLASSIFIER_REASONING_LEVEL,
     judgeConfidence: DEFAULT_JUDGE_CONFIDENCE,
     allowInsideWorkingDirectory: DEFAULT_ALLOW_INSIDE_WORKING_DIRECTORY,
     headlessAsk: DEFAULT_HEADLESS_ASK,
@@ -953,7 +962,7 @@ export function buildEffectiveConfigFromSources(
     classifierTimeoutMs: DEFAULT_CLASSIFIER_TIMEOUT_MS,
     maxUserTranscriptTokens: DEFAULT_MAX_USER_TRANSCRIPT_TOKENS,
     maxToolTranscriptTokens: DEFAULT_MAX_TOOL_TRANSCRIPT_TOKENS,
-    environment: [...DEFAULT_ENVIRONMENT],
+    environment: defaultEnvironment(runtime),
     allow: [...DEFAULT_ALLOW],
     protectedPaths: [...DEFAULT_PROTECTED_PATHS],
     softDeny: [...DEFAULT_SOFT_DENY],
@@ -974,7 +983,7 @@ export function buildEffectiveConfigFromSources(
     ...projectLocalSettings,
     ...inlineSettings,
   ];
-  const environment = createRuleAccumulator(DEFAULT_ENVIRONMENT);
+  const environment = createRuleAccumulator(defaultEnvironment(runtime));
   const allow = createRuleAccumulator(DEFAULT_ALLOW);
   const protectedPaths = createRuleAccumulator(DEFAULT_PROTECTED_PATHS);
   const deniedPaths = createRuleAccumulator(DEFAULT_DENIED_PATHS);
@@ -1109,6 +1118,7 @@ export function loadEffectiveConfigWithDiagnostics(
   projectTrusted = false,
   globalSettingsPath = PI_GLOBAL_SETTINGS[0],
   projectConfigDirs: string[] = [PI_PROJECT_DIR],
+  runtime: ConfigRuntime = "pi",
 ): ConfigLoadResult {
   const inlineSettings: SettingsFile[] = [];
   const diagnostics: string[] = [];
@@ -1172,7 +1182,7 @@ export function loadEffectiveConfigWithDiagnostics(
       projectLocalSettings: loadedSettingsToSettings(projectLocalFiles),
       projectSharedSettings: loadedSettingsToSettings(projectSharedFiles),
       inlineSettings,
-    }),
+    }, runtime),
     diagnostics: [
       ...fileDiagnostics,
       ...sharedAllowDiagnostics,
@@ -1200,12 +1210,14 @@ export function loadEffectiveConfig(
   projectTrusted = false,
   globalSettingsPath = PI_GLOBAL_SETTINGS[0],
   projectConfigDirs: string[] = [PI_PROJECT_DIR],
+  runtime: ConfigRuntime = "pi",
 ): EffectiveConfig {
   return loadEffectiveConfigWithDiagnostics(
     cwd,
     projectTrusted,
     globalSettingsPath,
     projectConfigDirs,
+    runtime,
   ).config;
 }
 

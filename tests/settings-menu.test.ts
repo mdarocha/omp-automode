@@ -273,7 +273,7 @@ test("the settings menu shows where each effective value comes from", async () =
 			"Classifier strategy: detailed [global file]",
 			"Classifier model: current session model [default]",
 			"Judge confidence: 0.8 [project-local file]",
-			"Classifier reasoning level: unset (provider default) [default]",
+			"Classifier reasoning level: low [default]",
 			"Decision log: on [PI_AUTOMODE_SETTINGS_JSON]",
 			"Classifier I/O log: off [default]",
 		]);

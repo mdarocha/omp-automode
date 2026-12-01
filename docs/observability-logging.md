@@ -173,6 +173,6 @@ If `classifierModel` uses a cloud provider, the payload leaves the machine. Enab
 - `decision` line: ~0.4–2 KB (driven by `summary`, which carries the tool input, capped at 6 KB).
 - `classifier` line: ~5 KB fixed policy plus loaded project instructions, selected transcript evidence, stage instructions, and recorded responses.
 
-`autoMode.maxUserTranscriptTokens` and `autoMode.maxToolTranscriptTokens` limit transcript content separately. Both fields default to approximately 4000 tokens, excluding JSON metadata and escaping overhead. The full serialized classifier request still undergoes context-window checks.
+`autoMode.maxUserTranscriptTokens` and `autoMode.maxToolTranscriptTokens` limit transcript content separately. The fields default to approximately 8000 and 4000 tokens, excluding JSON metadata and escaping overhead. The full serialized classifier request still undergoes context-window checks.
 
 Pi-automode excludes assistant prose and tool results, except verified answers from OMP's built-in `ask` tool. Provider cache hits can reduce processed or billed input. The log still records the full classifier payload.

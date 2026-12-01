@@ -53,6 +53,8 @@ Set a global default classifier model in the global config file. For a trusted p
 
 A role selector expands to the role's complete OMP chain: the model assigned to the role in OMP settings, then its configured or built-in fallbacks, which can sit on other providers. The classifier uses the first model in the chain that has working credentials. The `@judge` chain also holds native judgment and on-device models. They cannot run the classifier's decision tool, so the classifier skips them.
 
+The chain also follows the model-oriented keys of OMP's `retry.fallbackChains`. After the role's own models (its assigned model and the entries of `retry.fallbackChains.<role>`), pi-automode adds the fallbacks configured for the role's first model: the entries of an exact `provider/model-id` key, then those of a `provider/*` key such as `anthropic/*`. A `provider/*` entry keeps the model id and swaps the provider, so `"anthropic/*": ["github-copilot/*"]` sends `anthropic/claude-haiku-5-5` on to `github-copilot/claude-haiku-5.5`. Entries that no available model matches are skipped, and the `default` chain is not used. OMP's built-in fallbacks for the role come last, without repeating a model. As in OMP, a role with its own `retry.fallbackChains.<role>` entry has no built-in fallbacks. Without any of these keys, the chain is the one OMP builds for the role.
+
 Under OMP, an unset `classifierModel` means `@smol`. If that role resolves to no available model, the current session model is used. Pi has no model roles, so an unset value still means the session model, and a role selector fails closed with a reason that names the missing OMP support.
 
 If a role or model cannot be resolved, the action is blocked. An explicit selector never falls back to the session model. `/automode status`, `/automode config`, and `automode_inspect` show the selector and the concrete model it resolves to, for example `@smol → anthropic/claude-haiku-5-5 +16 fallbacks`.
@@ -71,11 +73,11 @@ A single `provider/model-id` has no fallback, but it gets the same retry, cooldo
 
 ### Classifier strategy and the OMP judge
 
-`classifierStrategy` chooses how a classified action is reviewed:
+`classifierStrategy` chooses how a classified action is reviewed. The default is `hybrid`:
 
-- `staged` (default) asks for a one-token `0`/`1` gate and runs the detailed review only on `1`.
+- `staged` asks for a one-token `0`/`1` gate and runs the detailed review only on `1`.
 - `detailed` skips the gate and always runs the detailed review. In a log of 11.9k decisions the gate passed 14% of actions and 99% of the rest were then allowed, so it cost more time than it saved (about 1.6 hours over 23 days).
-- `hybrid` (OMP only) first asks OMP's `judge` role chain which outcome the policy requires. A Jev model answers one outcome question with three options: `needs_user_approval`, `hard_deny`, and `allow`. Any other System One model keeps the four typed policy questions: a HARD_DENY match, a SOFT_DENY match, ALLOW-exception coverage, and direct user authorization. The request carries the outcome question first. When the model that answers is not a Jev model, pi-automode sends the four questions once and uses those answers instead. Only a native judge such as TypeSafe Jev can approve, because it returns calibrated probabilities. Prompted chat models answer with probability 0 or 1, so `judgeConfidence` cannot gate them, and on-device models are too weak to approve anything. Both kinds are skipped. When the chain has no credentialed native judge, the judge stage is skipped with `judge-unavailable: no calibrated judge` in the attempt's error and the detailed classifier decides, as if no judge existed.
+- `hybrid` (OMP only, the default) first asks OMP's `judge` role chain which outcome the policy requires. A Jev model answers one outcome question with three options: `needs_user_approval`, `hard_deny`, and `allow`. Any other System One model keeps the four typed policy questions: a HARD_DENY match, a SOFT_DENY match, ALLOW-exception coverage, and direct user authorization. The request carries the outcome question first. When the model that answers is not a Jev model, pi-automode sends the four questions once and uses those answers instead. Only a native judge such as TypeSafe Jev can approve, because it returns calibrated probabilities. Prompted chat models answer with probability 0 or 1, so `judgeConfidence` cannot gate them, and on-device models are too weak to approve anything. Both kinds are skipped. When the chain has no credentialed native judge, the judge stage is skipped with `judge-unavailable: no calibrated judge` in the attempt's error and the detailed classifier decides, as if no judge existed.
 
 The judge approves a Jev model's answer only when `P(allow) >= judgeConfidence`. It approves another System One model's answers only when `P(no HARD_DENY) >= judgeConfidence` and either `P(no SOFT_DENY) >= judgeConfidence` or the larger of `P(ALLOW exception)` and `P(direct authorization)` reaches it. `judgeConfidence` defaults to 0.9 and must be above 0.5 and at most 1. Every other outcome goes to the detailed classifier on `classifierModel`: a doubtful answer, an unavailable or failing judge, no calibrated judge in the chain, an invalid answer, or a timeout.
 
@@ -83,13 +85,13 @@ Deterministic hard denies, `permissions.deny`, and path denials run before any m
 
 The judge's model, token usage and cost appear as a `judge` attempt in the decision log's `classifier` entry and as a usage record. A skipped or doubtful judge shows its reason in that attempt's `error` (`judge-unavailable: no calibrated judge` or `escalated: ...`). The chain comes from OMP's `judge` role, so configure it in OMP and put a native judge such as `typesafe/jev-*` in it; a chain of chat models only makes `hybrid` behave as `detailed` with an extra lookup.
 
-For Pi/OMP chat models, `classifierReasoningLevel` requests `low`, `medium`, `high`, `xhigh`, or `max` reasoning for both classifier stages. If the key is absent, pi-automode sends no reasoning preference. The server then selects the level.
+For Pi/OMP chat models, `classifierReasoningLevel` requests `low`, `medium`, `high`, `xhigh`, or `max` reasoning for both classifier stages. The default is `low`, so a config without the key requests `low`. Removing the key restores that default; no setting leaves the level to the provider.
 
 Pi AI clamps an unsupported value to the nearest level that the selected model supports. A model without reasoning support resolves to `off`. `low` matches the reasoning effort of Codex Auto Review.
 
 Higher levels can use all 512 or 1200 stage tokens before they produce visible output. In this case, the classifier fails closed. If truncation occurs before the required `0` or `1` digit, increase `fastClassifierMaxTokens`. The default is 512, and the minimum is 16.
 
-`classifierTimeoutMs` limits each classifier request in milliseconds. The default is 20000, and the minimum is 1000. The fast and detailed stages have separate budgets.
+`classifierTimeoutMs` limits each classifier request in milliseconds. The default is 40000, and the minimum is 1000. The fast and detailed stages have separate budgets.
 
 If a request stalls or exceeds its budget, pi-automode aborts it. Then auto mode fails closed and blocks the action.
 
@@ -101,7 +103,7 @@ This tier takes precedence over `classifyReadOnlyTools`. If both configuration f
 
 Protected in-tree targets do not use this allow tier. Writes and edits to `.git/hooks`, `.pi` controls, shell profiles, and configuration files still reach the classifier.
 
-`deniedPaths` is a list of path glob patterns. The default list is `[]`. A matching pattern blocks a file-tool call before classifier review or an allow tier.
+`deniedPaths` is a list of path glob patterns. The default list holds the credential stores of common tools, browsers, mail clients, and the desktop keyring, such as `~/.ssh/*`, `~/.aws/*`, and `~/.config/gh/hosts.yml*` (see [`deniedPaths` defaults](defaults.md#deniedpaths)). Start your own list with `$defaults` to keep them. A list without `$defaults`, including `[]`, replaces them and gets a diagnostic. A matching pattern blocks a file-tool call before classifier review or an allow tier.
 
 Patterns support `~`, `$HOME`, and `${HOME}` expansion. The `*` wildcard matches all characters, including `/`. Thus, `**/id_rsa` matches a private key at any depth.
 
@@ -153,15 +155,15 @@ Example:
     "classifierReasoningLevel": "low",
     "classifyReadOnlyTools": false,
     "fastClassifierMaxTokens": 512,
-    "classifierTimeoutMs": 20000,
+    "classifierTimeoutMs": 40000,
     "allowInsideWorkingDirectory": false,
     "headlessAsk": "parent",
     "agentHub": false,
     "softDenyAction": "ask",
-    "deniedPaths": [],
+    "deniedPaths": ["$defaults"],
     "allowReadOnlyBash": false,
     "readOnlyRoots": [],
-    "maxUserTranscriptTokens": 4000,
+    "maxUserTranscriptTokens": 8000,
     "maxToolTranscriptTokens": 4000,
     "environment": [
       "$defaults",
@@ -186,7 +188,7 @@ Example:
 }
 ```
 
-`maxUserTranscriptTokens` covers human instructions, verified ask answers, and delegated assignments, including retained human evidence from live OMP ancestors. `maxToolTranscriptTokens` covers assistant tool-call payloads. Both are approximate content budgets, excluding JSON metadata and escaping overhead, default to 4000, and accept integers of at least 32. Human intent anchors take priority over delegated text. Content is truncated before JSON serialization; the full serialized request still undergoes classifier context-window checks.
+`maxUserTranscriptTokens` covers human instructions, verified ask answers, and delegated assignments, including retained human evidence from live OMP ancestors. `maxToolTranscriptTokens` covers assistant tool-call payloads. Both are approximate content budgets, excluding JSON metadata and escaping overhead, and accept integers of at least 32. They default to 8000 and 4000. Human intent anchors take priority over delegated text. Content is truncated before JSON serialization; the full serialized request still undergoes classifier context-window checks.
 
 Pi-automode does not support the former `maxTranscriptLines` field. Evidence selection now uses token budgets instead of line counts.
 
@@ -240,7 +242,7 @@ The analysis is a static allowlist and gives no sandbox guarantee.
 
 `/automode settings` opens an interactive menu for `enabled`, `classifierStrategy`, `classifierModel`, `judgeConfidence`, `classifierReasoningLevel`, `log.enabled`, and `log.classifierIo`. Each row shows the effective value and the source that supplies it: the built-in default, the global file, the project-local file, `PI_AUTOMODE_SETTINGS_JSON`, or, for `enabled`, the `/automode on` or `/automode off` choice of the current session. The menu repeats until you pick Done or press Escape.
 
-A choice is written to `~/.pi/agent/extensions/pi-automode/config.json` and takes effect at once. The write keeps every other key in the file. `/automode model` writes to the same file. While a failed migration blocks global config writes, the menu refuses each change and prints the reason. The `enabled` row writes `autoMode.enabled`; it leaves the session's `/automode on|off` choice alone. Typed values are checked before they are saved: `judgeConfidence` must be above 0.5 and at most 1, and the reasoning level is one of `low`, `medium`, `high`, `xhigh`, `max`, or unset.
+A choice is written to `~/.pi/agent/extensions/pi-automode/config.json` and takes effect at once. The write keeps every other key in the file. `/automode model` writes to the same file. While a failed migration blocks global config writes, the menu refuses each change and prints the reason. The `enabled` row writes `autoMode.enabled`; it leaves the session's `/automode on|off` choice alone. Typed values are checked before they are saved: `judgeConfidence` must be above 0.5 and at most 1, and the reasoning level is one of `low`, `medium`, `high`, `xhigh`, `max`, or unset, which removes the key and restores the default `low`.
 
 Sources with higher precedence still win over the global file. When a saved value is overridden, the confirmation names the winner, for example `classifier strategy saved globally: detailed, but the current config uses hybrid from PI_AUTOMODE_SETTINGS_JSON`. The winner can be `PI_AUTOMODE_SETTINGS_JSON`, a project-local file, or the session's `/automode on|off` choice.
 
@@ -395,7 +397,7 @@ Any other `provider/model-id` uses the existing Pi/OMP registry and provider cre
 
 Jev models answer one typed outcome question in one request. The question has three options, listed with the safest first: `needs_user_approval`, `hard_deny`, and `allow`. Each option states the policy rule it stands for and when it wins. The extension allows the action only when P(allow) is at least 0.7. Otherwise it blocks, as a hard deny when P(hard_deny) is at least P(needs_user_approval) and as a soft deny when it is lower. The option order and the 0.7 threshold were fitted on Jev 1.14. The answer must be a choice with all three probabilities between 0 and 1 and a sum within 0.02 of 1. Anything else blocks. Denial reasons name the tier and carry the three probabilities to two decimals.
 
-Jev cannot generate a free-text explanation; denial reasons identify the policy tier. `classifierReasoningLevel` and `fastClassifierMaxTokens` do not alter Jev requests. An explicitly requested reasoning level is logged with effective level `off`. `classifierTimeoutMs` covers the entire native request, including response-body consumption, and parent cancellation still applies.
+Jev cannot generate a free-text explanation; denial reasons identify the policy tier. `classifierReasoningLevel` and `fastClassifierMaxTokens` do not alter Jev requests. The requested reasoning level, `low` unless you set another, is logged with effective level `off`. `classifierTimeoutMs` covers the entire native request, including response-body consumption, and parent cancellation still applies.
 
 The extension keeps the full action and uses the existing bounded transcript. A conservative context estimate enforces TypeSafe's default 32k per-question limit, which binds before the 64k per-request limit now that a request holds one question, without truncating the action. It does not enable TypeSafe's experimental long-context header.
 

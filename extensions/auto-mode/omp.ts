@@ -27,8 +27,10 @@ export type JudgeOutcome = {
 /** OMP-only capabilities. Absent under Pi, where classifier models are `provider/id` only. */
 export type OmpBridge = {
   /**
-   * Models for an OMP model role in attempt order: the role's own model first,
-   * then its configured or built-in fallbacks, which may sit on other providers.
+   * Models for an OMP model role in attempt order: the role's own model and
+   * fallback chain first, then the fallbacks that `retry.fallbackChains` sets
+   * for that model (an exact `provider/model-id` key, then a `provider/*` key),
+   * then OMP's built-in fallbacks. They may sit on other providers.
    */
   roleChain(role: string, registry: ExtensionModelRegistry): Model<any>[];
   /**

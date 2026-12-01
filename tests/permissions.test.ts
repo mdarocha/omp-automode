@@ -6,6 +6,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import {
+	DEFAULT_DENIED_PATHS,
 	MAX_WILDCARD_INPUT_LENGTH,
 	MAX_WILDCARD_PATTERN_LENGTH,
 	analyzeBash,
@@ -340,7 +341,8 @@ test("wildcard config limits produce diagnostics and reject oversized entries", 
 	const config = buildEffectiveConfigFromSources({
 		projectLocalSettings: [settings],
 	});
-	assert.deepEqual(config.deniedPaths, [maximumDeniedPath]);
+	// A rejected entry marks the list malformed, which keeps the built-in paths.
+	assert.deepEqual(config.deniedPaths, [...DEFAULT_DENIED_PATHS, maximumDeniedPath]);
 	assert.deepEqual(config.permissionDeny.map((pattern) => pattern.raw), [
 		maximumPermission,
 	]);
