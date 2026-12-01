@@ -31,11 +31,14 @@ const SONNET = omModel("anthropic", "claude-sonnet-5-5");
 function fakeBridge(options: {
 	chains?: Record<string, Model<Api>[]>;
 	roles?: string[];
+	/** Whether the judge role chain holds a native Jev model OMP has credentials for. */
+	calibratedJudge?: boolean;
 } = {}): OmpBridge {
 	const chains = options.chains ?? {};
 	return {
 		roleNames: () => options.roles ?? Object.keys(chains),
 		roleChain: (role) => chains[role] ?? [],
+		hasCalibratedJudge: () => options.calibratedJudge ?? false,
 		async judge() {
 			throw new Error("the settings menu never calls the judge");
 		},
@@ -477,6 +480,34 @@ test("the model list adds the Jev selectors only when a TypeSafe key is set", as
 		"typesafe/jev-1.14.0 (TypeSafe Jev) (current)",
 		"typesafe/jev-latest (TypeSafe Jev)",
 	]);
+});
+
+test("under OMP the model list and the argument form accept Jev when the judge role chain has a native Jev, with no TypeSafe key", async () => {
+	const withJudge = fakeBridge({ chains: { smol: [HAIKU] }, calibratedJudge: true });
+	const saved: SettingUpdate[] = [];
+	const picked = await createHarness(memoryStore(saved), { answers: ["typesafe/jev-latest"] });
+	await withEnv("TYPESAFE_API_KEY", undefined, () => picked.run("model", withJudge));
+	assert.deepEqual(picked.selectCalls[0]!.options, [
+		"@smol → anthropic/claude-haiku-5-5 (current)",
+		"typesafe/jev-latest (TypeSafe Jev)",
+		BROWSE_OPTION,
+	]);
+	assert.deepEqual(saved, [{ key: "classifierModel", value: "typesafe/jev-latest" }]);
+
+	const browsed = await createHarness(memoryStore([]), { answers: [BROWSE_OPTION, undefined] });
+	await withEnv("TYPESAFE_API_KEY", undefined, () => browsed.run("model", withJudge));
+	assert.deepEqual(browsed.selectCalls[1]!.options, ["test/classifier", "typesafe/jev-latest (TypeSafe Jev)"]);
+
+	const typed: SettingUpdate[] = [];
+	const direct = await createHarness(memoryStore(typed));
+	await withEnv("TYPESAFE_API_KEY", undefined, () => direct.run("model typesafe/jev-1.14.0", withJudge));
+	assert.deepEqual(typed, [{ key: "classifierModel", value: "typesafe/jev-1.14.0" }]);
+
+	const without: SettingUpdate[] = [];
+	const refused = await createHarness(memoryStore(without));
+	await withEnv("TYPESAFE_API_KEY", undefined, () => refused.run("model typesafe/jev-1.14.0", fakeBridge({ chains: { smol: [HAIKU] } })));
+	assert.deepEqual(without, []);
+	assert.match(refused.lastNotification()!.message, /^Set TYPESAFE_API_KEY, or under OMP log in to OpenRouter or TypeSafe/);
 });
 
 test("dismissing the classifier prompt leaves the model unchanged", async () => {

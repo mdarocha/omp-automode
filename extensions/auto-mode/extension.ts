@@ -65,7 +65,7 @@ import {
 import { loadOmpBridge } from "./omp.ts";
 import { automodeCompletions, type ModelChoice } from "./command-completions.ts";
 import { formatModelSpec, ROLE_SELECTOR_PREFIX } from "./model.ts";
-import { jevSelectorChoices } from "./model-selector.ts";
+import { jevAvailable, jevSelectorChoices } from "./model-selector.ts";
 import {
   chooseClassifierModel,
   validateClassifierSelection,
@@ -411,7 +411,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           }
         }
       }
-      for (const selector of jevSelectorChoices(current)) {
+      for (const selector of jevSelectorChoices(current, jevAvailable(modelRegistry, bridge))) {
         choices.push({ selector, description: "TypeSafe Jev" });
       }
       for (const model of modelRegistry?.getAvailable() ?? []) {

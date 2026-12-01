@@ -48,7 +48,7 @@ Set a global default classifier model in the global config file. For a trusted p
 `classifierModel` accepts three forms:
 
 - `provider/model-id` selects one model from the Pi/OMP registry.
-- `typesafe/jev-*` selects the native [TypeSafe Jev](#typesafe-jev) backend.
+- `typesafe/jev-*` selects the native [TypeSafe Jev](#typesafe-jev) backend. It needs a TypeSafe key or, under OMP, a Jev model in the `judge` role chain (see [Jev through OpenRouter](#jev-through-openrouter)).
 - `@role` (OMP only) selects an OMP model role such as `@smol` or `@judge`.
 
 A role selector expands to the role's complete OMP chain: the model assigned to the role in OMP settings, then its configured or built-in fallbacks, which can sit on other providers. The classifier uses the first model in the chain that has working credentials. The `@judge` chain also holds native judgment and on-device models. They cannot run the classifier's decision tool, so the classifier skips them.
@@ -277,7 +277,7 @@ A choice is written to `~/.pi/agent/extensions/pi-automode/config.json` and take
 
 Sources with higher precedence still win over the global file. When a saved value is overridden, the confirmation names the winner, for example `classifier strategy saved globally: detailed, but the current config uses hybrid from PI_AUTOMODE_SETTINGS_JSON`. The winner can be `PI_AUTOMODE_SETTINGS_JSON`, a project-local file, or the session's `/automode on|off` choice.
 
-Under OMP, the classifier model row lists the model roles (`@smol`, `@judge`, and any others that resolve to a chat model) with the model each resolves to, plus `typesafe/jev-latest` when `TYPESAFE_API_KEY` is set. The `Browse all models…` entry opens a second list of every available model (plus the Jev selectors when `TYPESAFE_API_KEY` is set) in the host's `select` dialog, which OMP filters as you type. Under Pi the row opens that model list directly. A chosen value passes the same checks as `/automode model <selector>`: a role must resolve to a model, Jev needs `TYPESAFE_API_KEY`, and a model must exist and have credentials.
+Under OMP, the classifier model row lists the model roles (`@smol`, `@judge`, and any others that resolve to a chat model) with the model each resolves to, plus `typesafe/jev-latest` when Jev can run (a `TYPESAFE_API_KEY`, or a native Jev model in the `judge` role chain). The `Browse all models…` entry opens a second list of every available model (plus the Jev selectors under the same condition) in the host's `select` dialog, which OMP filters as you type. Under Pi the row opens that model list directly. A chosen value passes the same checks as `/automode model <selector>`: a role must resolve to a model, Jev needs one of those two, and a model must exist and have credentials.
 
 pi-automode has no judge model setting. The `hybrid` strategy uses OMP's `judge` model role, so the menu shows a "Judge model" row under OMP that points to the OMP configuration (`modelRoles.judge`) and changes nothing.
 
@@ -420,9 +420,9 @@ Select the backend through the existing `autoMode.classifierModel` setting:
 }
 ```
 
-Set `TYPESAFE_API_KEY` in the process environment before starting OMP or Pi. Do not put API keys in automode rules or configuration files. The extension sends the key only as a Bearer authorization header to `https://api.typesafe.ai/v1/systemone`.
+To call TypeSafe directly, set `TYPESAFE_API_KEY` in the process environment before starting OMP or Pi. Do not put API keys in automode rules or configuration files. The extension sends the key only as a Bearer authorization header to `https://api.typesafe.ai/v1/systemone`.
 
-`typesafe/jev-latest`, `typesafe/jev-preview`, and pinned IDs such as `typesafe/jev-1.14.0` use the native TypeSafe backend. No `models.json` entry or `/login` provider is required. `/automode model typesafe/jev-latest` saves the selection globally and requires the environment key. When the key is present, the picker includes `jev-latest` and the currently configured Jev version.
+`typesafe/jev-latest`, `typesafe/jev-preview`, and pinned IDs such as `typesafe/jev-1.14.0` use the native TypeSafe backend. No `models.json` entry or `/login` provider is required. `/automode model typesafe/jev-latest` saves the selection globally and requires the environment key or, under OMP, a Jev model in the `judge` role chain (see [Jev through OpenRouter](#jev-through-openrouter)). When either is available, the picker includes `jev-latest` and the currently configured Jev version.
 
 Any other `provider/model-id` uses the existing Pi/OMP registry and provider credentials. Omitting `classifierModel` uses `@smol` under OMP and the current session model under Pi. Setting a TypeSafe key alone does not switch backends.
 
@@ -433,6 +433,18 @@ Jev cannot generate a free-text explanation; denial reasons identify the policy 
 The extension keeps the full action and uses the existing bounded transcript. Conservative context estimates enforce TypeSafe's default 32k per-question and 64k per-request limits without truncating the action. It does not enable TypeSafe's experimental long-context header.
 
 Missing credentials, transport errors, non-success HTTP responses, malformed or incomplete typed answers, context overflow, cancellation, and deadlines block the action. They never fall back to a different classifier. Existing permission, deterministic hard-deny, and local allow tiers run before either backend.
+
+### Jev through OpenRouter
+
+Under OMP, Jev needs no TypeSafe key when OMP holds an OpenRouter credential, from `/login openrouter` or `OPENROUTER_API_KEY`. OMP reaches Jev through two judgment APIs, `typesafe` (System One at `api.typesafe.ai`) and `openrouter-decisions` (OpenRouter's Decisions API), and its `judge` model role selects among them. The built-in `judge` chain is `typesafe/jev-1.14.0`, `openrouter/typesafe/jev-1.14`, then the tiny, smol, and default roles and the session model. Without a TypeSafe credential OMP skips the first entry and answers with OpenRouter's Jev, using the credential it stores. pi-automode never reads that credential.
+
+`classifierStrategy: "hybrid"` needs no further setup. The judge stage asks the chain, and the `judge` attempt in the log names the model that answered, for example `openrouter/typesafe/jev-1.14-20261014`.
+
+`classifierModel: "typesafe/jev-*"` takes the same route under OMP when `TYPESAFE_API_KEY` is unset. pi-automode puts the four Jev questions to the `judge` chain, with the wording the hybrid judge uses, and combines the answers as described above. The classifier can block here, unlike the hybrid judge stage. Jev's yes or no is read from its probabilities. An even 0.5 counts against the action: a deny question at 0.5 is a match, and an exception or authorization question at 0.5 is a no. When `TYPESAFE_API_KEY` is set, the request still goes directly to TypeSafe.
+
+The `judge` chain picks the Jev version. The suffix of `classifierModel` is ignored on this route. To use another Jev, assign it to OMP's `judge` role, for example `modelRoles.judge: openrouter/typesafe/jev-1.14` in OMP's config.
+
+Only a native Jev judge can answer. A chat or on-device candidate in the chain is skipped, and when no native judge remains the action is blocked with error kind `no-classifier`. Other chain failures, malformed answers, cancellation, and the `classifierTimeoutMs` deadline also block. The block reason is generic, and the provider's error text is neither shown to the agent nor logged. The usage entry and the `classifier` entry carry the model as `provider/id` and the cost OMP computed.
 
 ## Custom models (like OpenRouter's presets)
 

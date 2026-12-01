@@ -28,8 +28,8 @@ import {
 } from "./classifier-fallback.ts";
 import { formatModelSpec, jevModelId } from "./model.ts";
 import { loadOmpBridge } from "./omp.ts";
-import { runJudge } from "./judge.ts";
-import { classifyWithJev } from "./jev.ts";
+import { classifyWithOmpJudge, runJudge } from "./judge.ts";
+import { classifyWithJev, jevApiKey } from "./jev.ts";
 import { formatSessionCreatedPaths } from "./provenance.ts";
 import { buildClassifierTranscript } from "./transcript.ts";
 import { describeActiveControls } from "./paths.ts";
@@ -968,15 +968,19 @@ export const defaultClassifyAction: ClassifyAction = async (
     loadedContext || "(none)"
   }\n</loaded-project-instructions>\n\n<classifier-transcript>\n${
     transcript || "(none)"
-  }\n</classifier-transcript>${createdPaths && `\n\n${createdPaths}`}`;
+  }\n</classifier-transcript>${createdPaths && `\n\n${createdPaths}`}${buildExtensionNotes(notes)}`;
+  const bridge = await loadOmpBridge();
   if (jevModelId(config.classifierModel)) {
     // Jev has no fast stage; it only needs the analysis notes beside the action.
     const jevAction = hints?.notes?.length
       ? `${action}\n\n${CLASSIFIER_ANALYSIS_LABEL}\n${hints.notes.join("\n")}`
       : action;
-    return classifyWithJev(config, jevAction, contextText, systemPrompt, ctx.signal);
+    // A TypeSafe key keeps the direct request. Under OMP without one, OMP's own
+    // credentials (for example OpenRouter's) answer through the judge role chain.
+    return bridge && !jevApiKey()
+      ? classifyWithOmpJudge({ bridge, ctx, config, systemPrompt, contextText, action: jevAction })
+      : classifyWithJev(config, jevAction, contextText, systemPrompt, ctx.signal);
   }
-  const bridge = await loadOmpBridge();
   const judgeAttempts: ClassifierIoAttempt[] = [];
   if (config.classifierStrategy === "hybrid" && !options?.skipJudge && bridge) {
     const judged = await runJudge({

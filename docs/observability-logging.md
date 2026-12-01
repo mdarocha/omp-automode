@@ -123,6 +123,8 @@ When logging is enabled, pi-automode writes this entry before the matching `deci
 
 For the native Jev backend, a successful typed response creates one detailed-stage attempt and one usage entry. The model ID is the version returned by TypeSafe, even when configuration uses `jev-latest`. Input cost uses TypeSafe's documented $0.042 per million input tokens; output is free. Cache counts are zero because the API reports no cache usage. Errors record a generic failure or HTTP status without the API key or provider error body. Jev's detailed instruction contains the typed questions and its fast instruction is empty.
 
+Under OMP without `TYPESAFE_API_KEY`, Jev answers through the `judge` role chain (see [Jev through OpenRouter](configuration.md#jev-through-openrouter)). The usage entry then names the model as `provider/id`, for example `openrouter/typesafe/jev-1.14-20261014`, and carries the cost OMP computed. The hybrid judge stage logs the same way.
+
 
 For persisted sessions, `ccusage` reports this sidecar as a separate `-pi-automode` session. This entry contains no prompt or response text. When `classifierIo` is off, pi-automode still writes it.
 
