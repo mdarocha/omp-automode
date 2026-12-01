@@ -21,7 +21,7 @@ OMP support:
 - OMP 19 support: tools that OMP runs as Bash commands (`lsp`, `github`, …) are reviewed once, through their Bash call.
 - Config in OMP's own directory (`<agentDir>/automode/config.json`, `.omp/automode*.json`), with profiles and `PI_CONFIG_DIR` honoured, and `.omp` safety-control paths.
 - `classifierModel` accepts OMP model roles such as `@smol`, and falls back along the role's chain when a model fails.
-- `/automode settings` menu and OMP's native model picker for `/automode model`.
+- `/automode settings` menu and a model list for `/automode model`.
 - Classifier strategies (`staged`, `detailed`, `hybrid`), where `hybrid` lets a calibrated judge approve clear cases quickly.
 - `permissions.ask` in subagents asks the main session's UI (`headlessAsk`).
 - Agent Hub entry per session, a compact status segment, `/tan` clones, and subagents following `/automode on|off`.
@@ -126,7 +126,7 @@ Jev evaluates typed policy questions in one request; code combines the answers w
 /automode config    # effective config, resolved log file path, + diagnostics
 /automode denials   # denial history for this session
 /automode settings  # interactive menu for the common settings; saves to the global config file
-/automode model     # choose a classifier model (OMP: roles, then the native model picker; Pi: model list) and save it to the global config file
+/automode model     # choose a classifier model (OMP: roles, then a list of every model; Pi: the model list) and save it to the global config file
 /automode model provider/model-id # save classifier model to the global config file
 /automode model @smol # OMP only: use an OMP model role (and its fallbacks) as the classifier
 ```

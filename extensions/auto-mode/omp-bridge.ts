@@ -12,8 +12,6 @@ import {
   kindOf,
   resolveJudge,
 } from "@oh-my-pi/pi-coding-agent/judgment";
-import { createModelBrowserSource } from "@oh-my-pi/pi-coding-agent/modes/model-browser-source";
-import { ModelPickerComponent } from "@oh-my-pi/pi-tui/overlays/model-picker";
 import { JUDGE_ROLE, type JudgeProbabilities, withCalibratedJudge } from "./strategy.ts";
 import type { JudgeQuestionId, OmpBridge } from "./omp.ts";
 
@@ -29,21 +27,6 @@ export const ompBridge: OmpBridge = {
   roleNames() {
     return getKnownRoleIds(settings).filter((role) =>
       role === JUDGE_ROLE || getRoleInfo(role, settings).section === CHAT_ROLE_SECTION
-    );
-  },
-
-  pickModel(ctx, currentSelector) {
-    return ctx.ui.custom<string | undefined>(
-      (tui, _theme, _keybindings, done) =>
-        new ModelPickerComponent(
-          tui,
-          createModelBrowserSource(settings),
-          ctx.modelRegistry,
-          [],
-          { onPick: (_model, selector) => done(selector), onCancel: () => done(undefined) },
-          { currentSelector, selectOnly: true },
-        ),
-      { overlay: true },
     );
   },
 
