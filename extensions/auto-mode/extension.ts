@@ -441,12 +441,20 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       // `Tan-<id>-automode` although it never gets `session_start`.
       hubEntry?.dispose();
       hubEntry = undefined;
-      const agent = hubAgentIdentity(ctx);
+      syncHubEntry(ctx);
+      sessionInit = source;
+    }
+
+    /** Makes the Agent Hub entry match `agentHub`; keeps an existing entry when it is wanted. */
+    function syncHubEntry(ctx: ExtensionContext): void {
+      const agent = config.agentHub ? hubAgentIdentity(ctx) : undefined;
       const registry = agent ? globalHubRegistry(pi) : undefined;
       if (agent && registry) {
-        hubEntry = createHubEntry(registry, agent);
+        hubEntry ??= createHubEntry(registry, agent);
+      } else {
+        hubEntry?.dispose();
+        hubEntry = undefined;
       }
-      sessionInit = source;
     }
 
     function ensureSession(ctx: ExtensionContext): void {
@@ -1419,6 +1427,9 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       loadResult = loadConfigWithDiagnostics(ctx.cwd, projectIsTrusted(ctx));
       config = loadResult.config;
       configDiagnostics = loadResult.diagnostics;
+      if (sessionInit) {
+        syncHubEntry(ctx);
+      }
       persist();
       updateUi(ctx);
     }

@@ -162,6 +162,8 @@ Shared project `.pi/automode.json` cannot set either field. Omitting either fiel
 
 The lookup for `parent` uses the session header of the asking session, which names its parent by session file or session id. It finds only sessions of the same process, and a parent that has shut down is gone. OMP lets an extension's `tool_call` handler work for 30 seconds (`extensionHandlers.toolCallTimeoutMs`) and does not pause that clock for a dialog in another session's UI. For that reason a forwarded dialog closes after 25 seconds and the asking call is blocked. Subagents that ask at the same time queue in the parent's UI, and each one's 25 seconds start when it asks, not when its dialog appears.
 
+`agentHub` (default `false`) adds a read-only `<agent>-automode` entry to OMP's Agent Hub for every session. It uses scalar precedence like `allowInsideWorkingDirectory`, and shared project `.pi/automode.json` cannot set it. A change applies to the open session after `/automode reload`; no restart is needed. Pi has no Agent Hub, so the setting does nothing there.
+
 Example:
 
 ```json
@@ -175,6 +177,7 @@ Example:
     "classifierTimeoutMs": 20000,
     "allowInsideWorkingDirectory": false,
     "headlessAsk": "parent",
+    "agentHub": false,
     "deniedPaths": [],
     "allowReadOnlyBash": false,
     "readOnlyRoots": [],

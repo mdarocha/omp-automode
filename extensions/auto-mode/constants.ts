@@ -324,6 +324,9 @@ export const DEFAULT_FAST_CLASSIFIER_MAX_TOKENS = 512;
  */
 export const DEFAULT_ALLOW_INSIDE_WORKING_DIRECTORY = false;
 
+/** Default: no `<agent>-automode` entry in OMP's Agent Hub. */
+export const DEFAULT_AGENT_HUB = false;
+
 /** Accepted `headlessAsk` values; see `HeadlessAskMode`. */
 export const HEADLESS_ASK_MODES: readonly HeadlessAskMode[] = ["parent", "classifier", "block"];
 

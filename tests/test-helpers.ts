@@ -206,6 +206,7 @@ export function baseConfig(overrides: Partial<EffectiveConfig> = {}): EffectiveC
 		judgeConfidence: 0.9,
 		allowInsideWorkingDirectory: false,
 		headlessAsk: DEFAULT_HEADLESS_ASK,
+		agentHub: false,
 		deniedPaths: [],
 		allowReadOnlyBash: false,
 		readOnlyRoots: [],
