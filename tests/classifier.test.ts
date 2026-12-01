@@ -1057,7 +1057,7 @@ test("classifyInStages runs detailed tool review and retries with the same cache
 	}>;
 	assert.equal(detailedTools.length, 1);
 	assert.equal(detailedTools[0]?.name, "classifier_decision");
-	assert.deepEqual(detailedTools[0]?.parameters.required, ["decision", "tier", "reason"]);
+	assert.deepEqual(detailedTools[0]?.parameters.required, ["decision", "tier", "reason", "approval_scope", "ask_user"]);
 	assert.equal(detailedTools[0]?.parameters.additionalProperties, false);
 	assert.deepEqual(detailedTools[0]?.parameters.properties?.decision?.enum, ["allow", "block"]);
 	assert.deepEqual(detailedTools[0]?.parameters.properties?.tier?.enum, [

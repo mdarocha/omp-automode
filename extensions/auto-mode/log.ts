@@ -41,7 +41,10 @@ export function decisionStage(
   kind: DecisionKind,
   classifierStage?: ClassifierStage,
 ): DecisionStage | undefined {
-  if (kind === "classifier" || kind === "classifier-unavailable") {
+  if (
+    kind === "classifier" || kind === "classifier-unavailable" ||
+    kind === "soft-deny-approved" || kind === "soft-deny-remembered"
+  ) {
     return classifierStage === undefined
       ? undefined
       : CLASSIFIER_STAGE_BY_MODEL_STAGE[classifierStage];

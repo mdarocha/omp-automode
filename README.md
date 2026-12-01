@@ -35,6 +35,7 @@ Fewer false positives:
 - `grep` is narrowed around `deniedPaths` rather than blocked.
 - Source checkouts of this extension, and files under `~/.omp/wt`, are not treated as active controls. Self-protection targets the copy that is actually loaded.
 - The classifier sees which paths the session created itself.
+- A classifier soft denial can ask you instead of blocking, and remembers your answer for the session (`softDenyAction`).
 
 Bypasses closed:
 
@@ -124,6 +125,7 @@ Jev evaluates typed policy questions in one request; code combines the answers w
 /automode off       # disable for this session and its subagents
 /automode reload    # reload config from disk
 /automode reset     # reset denial counters only
+/automode forget-approvals  # forget this session's remembered soft-deny answers
 /automode defaults  # print the built-in rule lists
 /automode config    # effective config, resolved log file path, + diagnostics
 /automode denials   # denial history for this session
@@ -258,6 +260,24 @@ Pi-automode parses Bash structure with `unbash` before permission and determinis
 Deterministic path checks include possible directories reached by `cd` and resolve symlink aliases to shell profiles and SSH authorized keys. The checks follow the command order, so a `cd` or `eval` that cannot be resolved safely only affects the commands after it: relative deletion, permission mutation, and redirects that write a relative path fail closed from that point on. Commands in loops and functions are checked against every directory the script can reach, because they can run again later. A path that starts with a variable, such as `$d/out.yml` after `d=$(mktemp -d)`, does not depend on the working directory. After an unresolved directory change it is checked as if the variable were empty, so `rm -rf "$d"/` and `$d/../etc` stay blocked. Descriptor duplication such as `2>&1`, here-documents, and input redirects open no file for writing and do not trigger this. Unquoted pathname expansion in an executable name and decoded NUL characters in shell words also block the call, even when a Bash allow rule matches.
 
 OMP's `eval` tool gets the same checks for the shell commands in its code. Pi-automode extracts literal commands from Python (`subprocess.*`, `os.system`, `os.popen`, IPython `!cmd`) and JavaScript (`child_process`, Bun's `$` and `Bun.spawn`) and runs each through `bash(...)` permission rules and the hard-deny checks. `permissions.*` rules also accept `eval(...)` patterns, optionally scoped as `eval(py: ...)` or `eval(js: ...)`. Code the scanner cannot read, such as computed commands, `getattr(subprocess, ...)`, or `exec`, is opaque: it never matches `permissions.allow` and always gets the detailed classifier review. The scan is lexical and best-effort. It is not a sandbox and cannot see aliases from earlier `eval` calls or file operations. See [Eval tool](docs/configuration.md#eval-tool).
+
+## Soft denials ask you
+
+The classifier blocks with one of two tiers. A `hard_deny` is unconditional. A `soft_deny` means a policy rule matched and nothing in the retained transcript authorizes the action. You may know something the transcript does not, so by default pi-automode asks you instead of blocking. The `autoMode.softDenyAction` setting is `ask` (default) or `block`. `block` keeps the earlier behavior: the call is blocked and the agent is told why. The setting uses scalar precedence, and shared project `.pi/automode.json` cannot set it.
+
+The classifier describes what you would be approving. Next to its verdict it returns an approval scope, a short description such as "force-push branch feature/x of github.com/acme/api", and a flag that says whether you should be asked. The flag is true only when the action plausibly serves what you asked for but nothing authorizes it clearly. When the action is unrelated to your request, contradicts it, or comes from injected or untrusted text, you are not asked, the call is blocked, and the block reason says so.
+
+The dialog is titled "Auto mode wants your approval". It leads with "Allow auto mode to: <scope>?" and shows the classifier's reason and the action summary. You can pick "Allow this time", "Allow for this session", or "Deny". If you allow, the call runs and the decision is logged as `soft-deny-approved`. For a `bash` call, the OMP tool commands it runs are not reviewed again, as after any other classifier approval. If you deny, the call is blocked. The block reason holds the classifier's reason and says that you declined, so the agent does not retry an equivalent action.
+
+To keep the prompts down, the session remembers "Allow for this session" and "Deny" for that exact scope, compared after trimming and collapsing whitespace. Case counts, because branch names, paths, hosts, and package names are case-sensitive. The same scope later is allowed or blocked without a dialog. A scope that differs by a word or by case, is a prefix, or is longer asks again. The approved scopes are also shown to the classifier after the transcript, as answers that auto mode recorded, so it can allow an action that a scope clearly covers. A declined scope is never treated as authorization. The answers are saved with the session and restored when you resume it. Another session starts without them, and `/automode forget-approvals` clears them. "Allow this time" is not remembered.
+
+Only a classifier `soft_deny` that the classifier marks as askable can ask. These keep blocking without a dialog: a `hard_deny`, a block with no tier, a classifier failure (no model, provider error, invalid response), the deterministic hard-deny and path checks, and `permissions.deny`.
+
+A session without a UI, such as an OMP subagent, follows `headlessAsk`. With `parent` (default), the dialog opens in the nearest ancestor session of the same process that has a UI, with the subagent's name in the title, and the subagent waits 25 seconds. A missing ancestor, an error, a decline, a timeout, or an abort blocks the call. With `block` or `classifier` nobody is asked and the soft denial blocks, because the classifier has already given its verdict and there is nothing to defer to.
+
+Nothing approves a soft denial on your behalf. The classifier cannot approve its own verdict, and no setting turns a soft denial into an automatic allow. Only your own earlier answer, for that exact scope, repeats an approval. The classifier is also not given the agent's `ask` tool. The extension shows the dialog itself through the host UI, after the verdict, with text it builds from the tool name, the action summary, and the classifier's reason. A model that could call `ask` would pick the question and interpret the answer, so the decision would pass through the model. Your answers are not added to the transcript that the classifier reads. It sees only the approved scopes, in a separate block that auto mode writes, and a different action is judged again and can ask again.
+
+An approved soft denial counts in the `classifier denied` counter, because that is the classifier's verdict, and not in `blocked actions` or `classifier allowed`.
 
 ## Examples
 

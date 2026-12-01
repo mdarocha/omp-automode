@@ -28,6 +28,7 @@ import {
   DEFAULT_PROTECTED_PATHS,
   DEFAULT_READ_ONLY_ROOTS,
   DEFAULT_SOFT_DENY,
+  DEFAULT_SOFT_DENY_ACTION,
   HEADLESS_ASK_MODES,
   MAX_CLASSIFIER_TIMEOUT_MS,
   PI_GLOBAL_SETTINGS,
@@ -35,6 +36,7 @@ import {
   PI_PROJECT_DIR,
   PROJECT_LOCAL_SETTINGS_FILE,
   PROJECT_SHARED_SETTINGS_FILE,
+  SOFT_DENY_ACTIONS,
 } from "./constants.ts";
 import { parseClassifierSelector } from "./model.ts";
 import {
@@ -65,6 +67,7 @@ import type {
   SettingsProvenance,
   SettingsSources,
   SettingUpdate,
+  SoftDenyAction,
   ToolPattern,
 } from "./types.ts";
 import { hasOwn, isPlainObject, stringArray } from "./utils.ts";
@@ -350,6 +353,7 @@ export function validateSettingsFile(
         "allowInsideWorkingDirectory",
         "headlessAsk",
         "agentHub",
+        "softDenyAction",
         "deniedPaths",
         "allowReadOnlyBash",
         "readOnlyRoots",
@@ -453,6 +457,14 @@ export function validateSettingsFile(
       ) {
         diagnostics.push(
           `${source}: autoMode.headlessAsk must be one of ${HEADLESS_ASK_MODES.join(", ")}`,
+        );
+      }
+      if (
+        hasOwn(autoMode, "softDenyAction") &&
+        !isSoftDenyAction(autoMode.softDenyAction)
+      ) {
+        diagnostics.push(
+          `${source}: autoMode.softDenyAction must be one of ${SOFT_DENY_ACTIONS.join(", ")}`,
         );
       }
       if (
@@ -741,6 +753,10 @@ function isHeadlessAskMode(value: unknown): value is HeadlessAskMode {
   return HEADLESS_ASK_MODES.includes(value as HeadlessAskMode);
 }
 
+function isSoftDenyAction(value: unknown): value is SoftDenyAction {
+  return SOFT_DENY_ACTIONS.includes(value as SoftDenyAction);
+}
+
 function validTranscriptBudget(value: unknown): value is number {
   return Number.isInteger(value) && Number(value) >= 32;
 }
@@ -790,6 +806,9 @@ function applyAutoModeScalars(
     agentHub: typeof settings.agentHub === "boolean"
       ? settings.agentHub
       : base.agentHub,
+    softDenyAction: isSoftDenyAction(settings.softDenyAction)
+      ? settings.softDenyAction
+      : base.softDenyAction,
     allowReadOnlyBash: typeof settings.allowReadOnlyBash === "boolean"
       ? settings.allowReadOnlyBash
       : base.allowReadOnlyBash,
@@ -926,6 +945,7 @@ export function buildEffectiveConfigFromSources(
     allowInsideWorkingDirectory: DEFAULT_ALLOW_INSIDE_WORKING_DIRECTORY,
     headlessAsk: DEFAULT_HEADLESS_ASK,
     agentHub: DEFAULT_AGENT_HUB,
+    softDenyAction: DEFAULT_SOFT_DENY_ACTION,
     deniedPaths: [...DEFAULT_DENIED_PATHS],
     allowReadOnlyBash: DEFAULT_ALLOW_READ_ONLY_BASH,
     readOnlyRoots: [...DEFAULT_READ_ONLY_ROOTS],

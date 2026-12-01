@@ -11,7 +11,7 @@ const MODELS = async () => [
 
 test("the first word completes to subcommands", async () => {
 	assert.deepEqual((await automodeCompletions("o", MODELS))?.map((item) => item.value), ["on", "off"]);
-	assert.equal((await automodeCompletions("", MODELS))?.length, 10);
+	assert.equal((await automodeCompletions("", MODELS))?.length, 11);
 	assert.equal(await automodeCompletions("x", MODELS), null);
 });
 
