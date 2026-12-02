@@ -57,7 +57,7 @@ The chain also follows the model-oriented keys of OMP's `retry.fallbackChains`. 
 
 Under OMP, an unset `classifierModel` means `@smol`. If that role resolves to no available model, the current session model is used. Pi has no model roles, so an unset value still means the session model, and a role selector fails closed with a reason that names the missing OMP support.
 
-If a role or model cannot be resolved, the action is blocked. An explicit selector never falls back to the session model. `/automode status`, `/automode config`, and `automode_inspect` show the selector and the concrete model it resolves to, for example `@smol → anthropic/claude-haiku-5-5 +16 fallbacks`.
+If a role or model cannot be resolved, the action is blocked. An explicit selector never falls back to the session model. `/automode status`, `/automode config`, and `automode_inspect` show the selector, the concrete model it resolves to, and the first three fallbacks, for example `@smol → anthropic/claude-haiku-5-5, then github-copilot/claude-haiku-5.5, anthropic/claude-haiku-4-5 +13 more`.
 
 ### Provider failures and fallback
 
@@ -65,7 +65,8 @@ Each classifier failure gets a type: `rate_limit` (HTTP 429 or a rate or quota m
 
 - A `timeout` or `server` failure is retried once on the same model after a pause of 250 to 750 ms.
 - Any other failure, or a failed retry, moves to the next model in the role chain. The walk prefers a provider that has not failed yet, tries at most four models, and starts no new attempt once three `classifierTimeoutMs` have passed.
-- A `rate_limit` puts that provider on cooldown for the `retry-after` the provider gave (capped at 10 minutes, 60 seconds when it gave none). Until then, every model of that provider is skipped without a request, in every session of the process. `/automode reload` clears the cooldowns.
+- Under OMP the whole decision, including the hybrid judge, also ends 3 seconds before OMP's `tool_call` handler timeout (`extensionHandlers.toolCallTimeoutMs`, 30 seconds by default), and each request is cut to the time left. Past that timeout OMP would fail the tool with its own error instead of auto mode's block. Raise the OMP setting to give a slow chain more time.
+- A `rate-limit` puts that provider on cooldown for the `retry-after` the provider gave (capped at 10 minutes, 60 seconds when it gave none). Until then, every model of that provider is skipped without a request, in every session of the process. `/automode reload` clears the cooldowns.
 - Two consecutive timeouts of the same model (an attempt and its retry count as two) skip that model for 60 seconds, so one slow model does not cost a full timeout and its retry on every action. Other models of the provider are unaffected, and any decision from the model resets the count.
 - When no model can decide, the action is blocked with kind `classifier-unavailable` and a reason such as `classifier unavailable (rate limited, retry in 53m)`. The model sees that this is not a policy denial. These blocks do not count as classifier denials in the status counters.
 
@@ -75,7 +76,7 @@ A single `provider/model-id` has no fallback, but it gets the same retry, cooldo
 
 `classifierStrategy` chooses how a classified action is reviewed. The default is `hybrid`:
 
-- `staged` asks for a one-token `0`/`1` gate and runs the detailed review only on `1`.
+- `staged` asks for a one-token `0`/`1` gate and runs the detailed review on any answer other than an exact `0`.
 - `detailed` skips the gate and always runs the detailed review. In a log of 11.9k decisions the gate passed 14% of actions and 99% of the rest were then allowed, so it cost more time than it saved (about 1.6 hours over 23 days).
 - `hybrid` (OMP only, the default) first asks OMP's `judge` role chain which outcome the policy requires. A Jev model answers one outcome question with three options: `needs_user_approval`, `hard_deny`, and `allow`. Any other System One model keeps the four typed policy questions: a HARD_DENY match, a SOFT_DENY match, ALLOW-exception coverage, and direct user authorization. The request carries the outcome question first. When the model that answers is not a Jev model, pi-automode sends the four questions once and uses those answers instead. Only a native judge such as TypeSafe Jev can approve, because it returns calibrated probabilities. Prompted chat models answer with probability 0 or 1, so `judgeConfidence` cannot gate them, and on-device models are too weak to approve anything. Both kinds are skipped. When the chain has no credentialed native judge, the judge stage is skipped with `judge-unavailable: no calibrated judge` in the attempt's error and the detailed classifier decides, as if no judge existed.
 
@@ -91,7 +92,7 @@ Pi AI clamps an unsupported value to the nearest level that the selected model s
 
 Higher levels can use all 512 or 1200 stage tokens before they produce visible output. In this case, the classifier fails closed. If truncation occurs before the required `0` or `1` digit, increase `fastClassifierMaxTokens`. The default is 512, and the minimum is 16.
 
-`classifierTimeoutMs` limits each classifier request in milliseconds. The default is 40000, and the minimum is 1000. The fast and detailed stages have separate budgets.
+`classifierTimeoutMs` limits each classifier request in milliseconds. The default is 40000, and the minimum is 1000. The fast and detailed stages have separate budgets. Under OMP a request also ends when the decision reaches OMP's `tool_call` handler timeout, as described under provider failures.
 
 If a request stalls or exceeds its budget, pi-automode aborts it. With no fallback models, auto mode fails closed and blocks the action.
 

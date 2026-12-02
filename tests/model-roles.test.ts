@@ -33,6 +33,7 @@ function bridgeWith(chains: Record<string, Model<Api>[]>): OmpBridge & { request
 			requested.push(role);
 			return chains[role] ?? [];
 		},
+		toolCallTimeoutMs: () => 30_000,
 	};
 }
 
@@ -105,10 +106,15 @@ test("provider/id selectors resolve through the registry and report unknown mode
 	assert.match(unknown.problem ?? "", /model anthropic\/nope not found/);
 });
 
-test("describeClassifierModel shows the selector with its resolved model and fallback count", () => {
+test("describeClassifierModel shows the selector with its resolved model and its fallbacks", () => {
 	const ctx = createFakeCtx([], { model: SESSION }) as never;
 	const bridge = bridgeWith({ smol: SMOL, judge: [SMOL[0]!] });
-	assert.equal(describeClassifierModel(ctx, baseConfig(), bridge), "@smol (default) → anthropic/haiku +2 fallbacks");
+	assert.equal(describeClassifierModel(ctx, baseConfig(), bridge), "@smol (default) → anthropic/haiku, then github-copilot/haiku, openrouter/flash");
+	const long = bridgeWith({ smol: [...SMOL, model("openai", "mini"), model("google", "flash")] });
+	assert.equal(
+		describeClassifierModel(ctx, baseConfig(), long),
+		"@smol (default) → anthropic/haiku, then github-copilot/haiku, openrouter/flash, openai/mini +1 more",
+	);
 	assert.equal(describeClassifierModel(ctx, baseConfig({ classifierModel: "@judge" }), bridge), "@judge → anthropic/haiku");
 	assert.equal(describeClassifierModel(ctx, baseConfig({ classifierModel: "@tiny" }), bridge), "@tiny (no available model)");
 	assert.equal(describeClassifierModel(ctx, baseConfig({ classifierModel: "openai/gpt" }), bridge), "openai/gpt");

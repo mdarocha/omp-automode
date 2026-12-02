@@ -135,6 +135,7 @@ async function withHybrid<T>(
 	const bridge: OmpBridge | undefined = judge
 		? {
 			roleChain: () => [classifierModel],
+			toolCallTimeoutMs: () => 30_000,
 			judge: async (request) => {
 				judgeRequests.push(request);
 				return judge(request);

@@ -75,6 +75,7 @@ async function underOmp<T>(
 		roleNames: () => [],
 		roleChain: () => [],
 		hasCalibratedJudge: () => true,
+		toolCallTimeoutMs: () => 30_000,
 		judge: (request) => {
 			harness.requests.push(request as WireRequest);
 			return wire(request as WireRequest);

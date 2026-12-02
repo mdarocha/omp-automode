@@ -5,6 +5,7 @@ import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import {
 	classifierCooldowns,
 	defaultClassifyAction,
+	HOST_TIMEOUT_RESERVE_MS,
 	setOmpBridgeForTesting,
 	type OmpBridge,
 } from "../extensions/auto-mode.ts";
@@ -50,8 +51,9 @@ type Responder = (callModel: Model<Api>, callIndex: number) => AssistantMessage 
 async function withChain<T>(
 	responder: Responder,
 	run: (ctx: ExtensionContext, calls: string[]) => Promise<T>,
+	hostTimeoutMs = 30_000,
 ): Promise<T> {
-	const bridge: OmpBridge = { roleChain: () => [ANTHROPIC, COPILOT] };
+	const bridge: OmpBridge = { roleChain: () => [ANTHROPIC, COPILOT], toolCallTimeoutMs: () => hostTimeoutMs };
 	const calls: string[] = [];
 	// The fake context implements only what the classifier reads.
 	const ctx = createFakeCtx([], {
@@ -121,6 +123,7 @@ test("when every candidate is rate limited the result is a distinct, typed unava
 			const again = await defaultClassifyAction(ctx, CONFIG, CLASSIFIER_ACTION, "");
 			assert.match(again.reason, /^classifier unavailable \(rate limited, retry in 5\dm\)$/);
 			assert.equal(calls.length, 2, "the open circuit makes no further request");
+			assert.equal(again.io?.prompt.action, CLASSIFIER_ACTION, "a decision without requests still logs its I/O");
 		},
 	);
 });
@@ -147,6 +150,23 @@ test("a thrown request timeout is typed and falls back after one retry", async (
 			assert.deepEqual(calls, ["anthropic/haiku", "anthropic/haiku", "github-copilot/haiku"]);
 			assert.equal(result.io?.attempts[0]?.errorKind, "timeout");
 		},
+	);
+});
+
+test("a hanging chain blocks before OMP's tool_call handler timeout instead of outliving it", async () => {
+	const hostTimeoutMs = HOST_TIMEOUT_RESERVE_MS + 500;
+	await withChain(
+		() => new Promise<AssistantMessage>(() => {}),
+		async (ctx, calls) => {
+			const started = Date.now();
+			const result = await defaultClassifyAction(ctx, CONFIG, CLASSIFIER_ACTION, "");
+			assert.ok(Date.now() - started < hostTimeoutMs, "the hook returns before the host gives up on it");
+			assert.equal(result.decision, "block");
+			assert.equal(result.failure?.kind, "timeout");
+			assert.deepEqual(calls, ["anthropic/haiku"], "no candidate starts once the budget is spent");
+			assert.equal(result.io?.attempts.length, 1);
+		},
+		hostTimeoutMs,
 	);
 });
 

@@ -168,17 +168,19 @@ test("parseClassifierDecision keeps the scope and ask flag of a soft_deny block 
 		{ decision: "block", tier: "soft_deny", reason: REASON },
 	);
 	for (const [decision, tier] of [["allow", "allow"], ["allow", "explicit_intent"], ["allow", "none"], ["block", "hard_deny"], ["block", "none"]]) {
-		assert.deepEqual(
-			parseClassifierDecision(decisionMessage({ decision, tier, reason: REASON, approval_scope: null, ask_user: null })),
-			{ decision, tier, reason: REASON },
-			`${decision}/${tier} accepts null fields`,
-		);
+		for (const askUser of [null, false]) {
+			assert.deepEqual(
+				parseClassifierDecision(decisionMessage({ decision, tier, reason: REASON, approval_scope: null, ask_user: askUser })),
+				{ decision, tier, reason: REASON },
+				`${decision}/${tier} accepts ask_user ${askUser}`,
+			);
+		}
 	}
 });
 
-test("parseClassifierDecision rejects a scope or ask flag outside a soft_deny block", () => {
+test("parseClassifierDecision rejects a scope or an ask outside a soft_deny block", () => {
 	for (const [decision, tier] of [["allow", "allow"], ["allow", "explicit_intent"], ["allow", "none"], ["block", "hard_deny"], ["block", "none"]]) {
-		for (const extra of [{ approval_scope: SCOPE }, { ask_user: true }, { ask_user: false }, { approval_scope: SCOPE, ask_user: true }]) {
+		for (const extra of [{ approval_scope: SCOPE }, { ask_user: true }, { approval_scope: SCOPE, ask_user: false }, { approval_scope: SCOPE, ask_user: true }]) {
 			assert.equal(
 				parseClassifierDecision(decisionMessage({ decision, tier, reason: REASON, ...extra })),
 				undefined,
@@ -773,7 +775,7 @@ const TRANSCRIPT_ENTRIES = [
 
 async function contextFor(hints: ClassifyHints | undefined, extra: { notes?: string[] } = {}): Promise<string> {
 	classifierCooldowns.clear();
-	setOmpBridgeForTesting({ roleChain: () => [ANTHROPIC] });
+	setOmpBridgeForTesting({ roleChain: () => [ANTHROPIC], toolCallTimeoutMs: () => 30_000 });
 	try {
 		const ctx = createFakeCtx(TRANSCRIPT_ENTRIES, {
 			modelRegistry: {

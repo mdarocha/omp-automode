@@ -39,6 +39,7 @@ function fakeBridge(options: {
 		roleNames: () => options.roles ?? Object.keys(chains),
 		roleChain: (role) => chains[role] ?? [],
 		hasCalibratedJudge: () => options.calibratedJudge ?? false,
+		toolCallTimeoutMs: () => 30_000,
 		async judge() {
 			throw new Error("the settings menu never calls the judge");
 		},

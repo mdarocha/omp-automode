@@ -463,25 +463,25 @@ Classifier calls use `ctx.signal`, a stable classifier-specific session ID, and 
 
 The detailed request does not use provider-specific forced tool selection. Its instruction requires exactly one `classifier_decision` call. Missing or invalid calls fail closed.
 
-`autoMode.classifierTimeoutMs` limits each fast-stage and detailed-stage request. The default is 40000 ms.
+`autoMode.classifierTimeoutMs` limits each fast-stage and detailed-stage request. The default is 40000 ms. Under OMP the whole decision also ends 3 s before OMP's `tool_call` handler timeout (`extensionHandlers.toolCallTimeoutMs`, 30000 ms by default), and each request is cut to the time left.
 
 If a request exceeds its budget, pi-automode aborts it and tries the next configured fallback. With no fallback left, it blocks the action. The timeout applies to each request, not the complete chain. User cancellation stops classification without fallback.
 
 The fast stage requires one visible digit and uses `maxTokens: 512`. Reasoning models can use hidden tokens before they emit the digit.
 
-Extra visible content fails fast-stage parsing. Detailed review uses `maxTokens: 1200`. It can retry once after a missing, invalid, or truncated decision tool call.
+Detailed review uses `maxTokens: 1200`. It can retry once after a missing, invalid, or truncated decision tool call.
 
 ## Parsing the classifier result
 
-The fast-stage parser requires `stopReason: "stop"`. It removes surrounding whitespace and accepts only `0` or `1`.
+The fast-stage parser requires `stopReason: "stop"`. It removes surrounding whitespace, and only an exact `0` allows the action. Any other answer, including `1`, prose, or an empty response, goes to the detailed review.
 
-Empty responses, additional content, malformed output, and non-stop responses block immediately, except that provider error or aborted responses can trigger infrastructure fallback. Observability logs preserve the untrimmed model response.
+Non-stop responses block immediately. Observability logs preserve the untrimmed model response.
 
-The detailed parser requires `stopReason: "toolUse"` and exactly one `classifier_decision` call. The response must not contain non-empty visible text.
+The detailed parser requires `stopReason: "toolUse"` and exactly one `classifier_decision` call. Visible text beside the call is ignored.
 
 The arguments must contain `decision`, `tier`, and `reason`, and may carry `approval_scope` and `ask_user`. Each value must have the required type and an allowed enum value.
 
-The parser also checks the decision and tier combination. It rejects extra fields, unknown tiers, contradictory combinations, and empty reasons. It rejects a scope or an `ask_user` value on anything but a `soft_deny` block, a scope that is empty, longer than 120 characters, or empty once control and format characters are removed, and `ask_user: true` without a scope.
+The parser also checks the decision and tier combination. It rejects extra fields, unknown tiers, contradictory combinations, and empty reasons. It rejects a scope or `ask_user: true` on anything but a `soft_deny` block, a scope that is empty, longer than 120 characters, or empty once control and format characters are removed, and `ask_user: true` without a scope. `ask_user: false` outside a `soft_deny` block counts as null.
 
 A response with `stopReason: "length"` can cause one retry. A missing or invalid decision tool call also can cause one retry.
 
