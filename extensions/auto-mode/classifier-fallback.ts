@@ -2,6 +2,7 @@ import { failureFromThrown, unavailableReason } from "./classifier-errors.ts";
 import type {
   ClassifierErrorKind,
   ClassifierFailure,
+  ClassifierIo,
   ClassifierIoAttempt,
   ClassifyResult,
 } from "./types.ts";
@@ -19,6 +20,11 @@ export const TRANSIENT_RETRY_DELAY_MS = { min: 250, max: 750 } as const;
 export const MAX_CLASSIFIER_CANDIDATES = 4;
 /** No further attempt starts once a decision has used this many request timeouts. */
 export const DECISION_BUDGET_TIMEOUTS = 3;
+/**
+ * Time a decision leaves of the host's `tool_call` handler timeout, so the
+ * hook returns its own fail-closed block before the host fails the tool.
+ */
+export const HOST_TIMEOUT_RESERVE_MS = 3_000;
 /** Consecutive timeouts of one model (an attempt and its retry count as two) that bench it. */
 export const TIMEOUT_STREAK_THRESHOLD = 2;
 /** How long a model that timed out repeatedly is skipped. */
@@ -41,6 +47,21 @@ export type FallbackCandidate = { provider: string; id: string };
 
 function modelKey(candidate: FallbackCandidate): string {
   return `${candidate.provider}/${candidate.id}`;
+}
+
+/**
+ * Wall-clock budget of one decision: `DECISION_BUDGET_TIMEOUTS` request
+ * timeouts, cut to end `HOST_TIMEOUT_RESERVE_MS` before the host's handler
+ * timeout when the host has one.
+ */
+export function decisionBudgetMs(
+  requestTimeoutMs: number,
+  hostTimeoutMs: number | undefined,
+): number {
+  const budget = requestTimeoutMs * DECISION_BUDGET_TIMEOUTS;
+  return hostTimeoutMs === undefined
+    ? budget
+    : Math.min(budget, Math.max(0, hostTimeoutMs - HOST_TIMEOUT_RESERVE_MS));
 }
 
 type Cooldown = { until: number; retryAt?: number; failure: ClassifierFailure };
@@ -128,13 +149,15 @@ export const classifierCooldowns = new ClassifierCooldowns();
 
 export type FallbackOptions = {
   cooldowns?: ClassifierCooldowns;
-  /** Soft wall-clock limit: no new attempt starts once it has elapsed. */
+  /** Hard wall-clock limit: no new attempt starts once it has elapsed. Callers also end each request by it. */
   budgetMs: number;
   signal?: AbortSignal;
   maxCandidates?: number;
   now?: () => number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   random?: () => number;
+  /** Model and prompt to log when no candidate ran a request that recorded its own I/O. */
+  io?: Omit<ClassifierIo, "attempts" | "durationMs">;
 };
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -202,7 +225,7 @@ export async function classifyWithFallback<C extends FallbackCandidate>(
   /** Per failure: when the provider said it would accept requests again, if it did. */
   const retryInMs: Array<number | undefined> = [];
   const attempts: ClassifierIoAttempt[] = [];
-  let lastIo: ClassifyResult["io"];
+  let lastIo: Omit<ClassifierIo, "attempts" | "durationMs"> | undefined = options.io;
   let lastReasoning: ClassifyResult["reasoning"];
   let tried = 0;
 
@@ -303,6 +326,11 @@ export async function classifyWithFallback<C extends FallbackCandidate>(
     if (PROVIDER_KINDS[failure.kind]) {
       failedProviders.add(candidate!.provider);
     }
+  }
+  // Candidates were left, but the time was not.
+  if (!withinBudget() && remaining.length > 0 && tried < maxCandidates) {
+    failures.push({ kind: "timeout", message: "classifier decision budget used up" });
+    retryInMs.push(undefined);
   }
   return unavailable();
 }

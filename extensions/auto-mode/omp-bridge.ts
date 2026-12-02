@@ -10,6 +10,7 @@ import {
   getRoleInfo,
   roleCandidatePool,
 } from "@oh-my-pi/pi-coding-agent/config/model-roles";
+import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import {
   journalJudgmentUsage,
@@ -30,6 +31,9 @@ import type { OmpBridge } from "./omp.ts";
 const CHAT_ROLE_SECTION = "chat";
 const CHAT_COMPLETION_KIND = "online";
 const JUDGE_PURPOSE = "automode";
+const TOOL_CALL_TIMEOUT_SETTING = "extensionHandlers.toolCallTimeoutMs";
+/** OMP's default handler timeout, which it also uses for an invalid setting value. */
+const OMP_TOOL_CALL_TIMEOUT_MS = 30_000;
 
 /**
  * Models that the user's `retry.fallbackChains` add behind `anchor`, in OMP's
@@ -91,6 +95,13 @@ export const ompBridge: OmpBridge = {
     return resolveRoleChain(JUDGE_ROLE, settings, pool).some((candidate) =>
       kindOf(candidate) === "native"
     );
+  },
+
+  toolCallTimeoutMs() {
+    const value = lookup(TOOL_CALL_TIMEOUT_SETTING)?.get(settings);
+    return typeof value === "number" && Number.isFinite(value) && value > 0
+      ? value
+      : OMP_TOOL_CALL_TIMEOUT_MS;
   },
 
   async judge(request) {

@@ -59,6 +59,11 @@ declare module "@oh-my-pi/pi-coding-agent/config/model-roles" {
   export function getRoleInfo(role: string, settings: unknown): { section: "chat" | "kind" };
 }
 
+declare module "@oh-my-pi/pi-coding-agent/config/registry" {
+  /** The setting registered under `id`; `get` returns its effective value. */
+  export function lookup(id: string): { get(settings: unknown): unknown } | undefined;
+}
+
 declare module "@oh-my-pi/pi-coding-agent/config/settings" {
   export const settings: { getModelRole(role: string): string | undefined };
 }

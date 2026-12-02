@@ -80,9 +80,14 @@ test("classifier tool-call parser accepts exact decisions and rejects invalid ou
 		reason: "secret exfiltration",
 	});
 
+	assert.deepEqual(
+		parseClassifierDecision(assistantWithDecision(VALID_ALLOW, { text: "Looking at this tool action: it is safe." })),
+		VALID_ALLOW,
+		"visible text beside the call does not change the decision",
+	);
+
 	for (const invalid of [
 		assistantWith(JSON.stringify(VALID_ALLOW)),
-		assistantWithDecision(VALID_ALLOW, { text: "The action is safe." }),
 		assistantWithDecision(VALID_ALLOW, { name: "other_tool" }),
 		assistantWithDecision({ decision: "allow", reason: "missing tier" }),
 		assistantWithDecision({ ...VALID_ALLOW, other: true }),
@@ -1230,8 +1235,9 @@ test("classifyWithRetry omits the timeout when not configured", async () => {
 	assert.equal(Object.hasOwn(calls[0] ?? {}, "timeoutMs"), false);
 });
 
-test("classifyInStages fails closed on malformed fast-stage output", async () => {
-	const { fn, calls } = fakeComplete([assistantWith("0 because safe")]);
+test("classifyInStages sends any fast answer but an exact 0 to the detailed review", async () => {
+	const block = { decision: "block", tier: "hard_deny", reason: "deletes outside the project" };
+	const { fn, calls } = fakeComplete([assistantWith("0 because safe"), assistantWithDecision(block)]);
 	const decision = await classifyInStages(
 		fn,
 		classifierWithContext(),
@@ -1240,9 +1246,10 @@ test("classifyInStages fails closed on malformed fast-stage output", async () =>
 		{ sessionId: "pi-automode:test-session" },
 	);
 
-	assert.equal(decision.decision, "block");
-	assert.match(decision.reason, /fast classifier response/i);
-	assert.equal(calls.length, 1);
+	assert.deepEqual(decision, block);
+	assert.equal(calls.length, 2);
+	assert.equal(calls[0]?.tools, undefined);
+	assert.equal((calls[1]?.tools as unknown[] | undefined)?.length, 1);
 });
 
 test("classifyInStages accepts surrounding whitespace and logs the fast-stage token verbatim", async () => {

@@ -1,5 +1,6 @@
 import type { Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { MAX_CLASSIFIER_CANDIDATES } from "./classifier-fallback.ts";
 import { DEFAULT_OMP_CLASSIFIER_SELECTOR } from "./constants.ts";
 import {
   formatModelSpec,
@@ -111,8 +112,13 @@ export function describeClassifierModel(
   const label = configured === undefined
     ? `${resolved.selector} (default)`
     : resolved.selector;
-  const extra = fallbacks.length === 0
-    ? ""
-    : ` +${fallbacks.length} fallback${fallbacks.length === 1 ? "" : "s"}`;
-  return `${label} → ${formatModelSpec(first)}${extra}`;
+  if (fallbacks.length === 0) {
+    return `${label} → ${formatModelSpec(first)}`;
+  }
+  // Name the fallbacks one decision can reach without cooldown skips.
+  const listed = fallbacks.slice(0, MAX_CLASSIFIER_CANDIDATES - 1);
+  const more = fallbacks.length - listed.length;
+  return `${label} → ${formatModelSpec(first)}, then ${listed.map(formatModelSpec).join(", ")}${
+    more > 0 ? ` +${more} more` : ""
+  }`;
 }

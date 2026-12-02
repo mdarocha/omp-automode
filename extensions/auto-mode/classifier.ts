@@ -28,7 +28,7 @@ import {
 } from "./classifier-errors.ts";
 import {
   classifyWithFallback,
-  DECISION_BUDGET_TIMEOUTS,
+  decisionBudgetMs,
 } from "./classifier-fallback.ts";
 import { formatModelSpec, jevModelId } from "./model.ts";
 import { loadOmpBridge } from "./omp.ts";
@@ -201,6 +201,8 @@ export type RetryOptions = {
   temperature?: number;
   /** Per-request timeout in milliseconds; falls back to the provider default when undefined. */
   timeoutMs?: number;
+  /** Epoch milliseconds by which every request must end; shortens `timeoutMs`. */
+  deadline?: number;
   reasoningLevel?: Exclude<EffectiveClassifierReasoningLevel, "off">;
   sessionId?: string;
   cacheRetention?: "none" | "short" | "long";
@@ -215,6 +217,8 @@ export type StagedClassifierOptions = {
   fastClassifierMaxTokens?: number;
   /** Per-request timeout in milliseconds; falls back to the provider default when undefined. */
   timeoutMs?: number;
+  /** Epoch milliseconds by which every request must end; shortens `timeoutMs`. */
+  deadline?: number;
   reasoningLevel?: Exclude<EffectiveClassifierReasoningLevel, "off">;
   /** Skip the 0/1 gate and go straight to the detailed review. */
   skipFastStage?: boolean;
@@ -260,6 +264,16 @@ function withSessionHeaders(
       ...options.headers,
     },
   };
+}
+
+/** The request timeout, shortened to the time left before `deadline`. */
+function requestTimeoutMs(
+  timeoutMs: number | undefined,
+  deadline: number | undefined,
+): number | undefined {
+  if (deadline === undefined) return timeoutMs;
+  const left = Math.max(0, deadline - Date.now());
+  return timeoutMs === undefined ? left : Math.min(timeoutMs, left);
 }
 
 async function completeClassifierAttempt(
@@ -515,15 +529,15 @@ function extractAssistantText(message: AssistantMessage, trim = true): string {
   return trim ? text.trim() : text;
 }
 
-/** Parse one exact detailed-stage decision tool call; any shape drift fails closed. */
+/**
+ * Parse one exact detailed-stage decision tool call; any shape drift fails
+ * closed. Visible text beside the call is ignored: only the call decides.
+ */
 export function parseClassifierDecision(
   message: AssistantMessage,
 ): ClassificationDecision | undefined {
   const toolCalls = message.content.filter((block) => block.type === "toolCall");
   if (toolCalls.length !== 1) return undefined;
-  if (message.content.some((block) => block.type === "text" && block.text.trim() !== "")) {
-    return undefined;
-  }
 
   const toolCall = toolCalls[0];
   if (toolCall?.name !== CLASSIFIER_DECISION_TOOL_NAME) return undefined;
@@ -562,9 +576,13 @@ export function parseClassifierDecision(
   };
   const scope = arguments_.approval_scope ?? null;
   const askUser = arguments_.ask_user ?? null;
-  if (scope === null && askUser === null) return decision;
+  const softDeny = decision.decision === "block" && tier === "soft_deny";
+  // `ask_user: false` asks nothing, so outside a soft denial it equals null.
+  if (scope === null && (askUser === null || (askUser === false && !softDeny))) {
+    return decision;
+  }
   // Only a soft denial can be put to the user; a scope or flag elsewhere is a malformed answer.
-  if (decision.decision !== "block" || tier !== "soft_deny") return undefined;
+  if (!softDeny) return undefined;
   if (askUser !== null && typeof askUser !== "boolean") return undefined;
   if (
     scope !== null &&
@@ -672,6 +690,7 @@ export async function classifyWithRetry(
     "Classifier response did not contain a valid classifier decision tool call; auto mode fails closed.";
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const started = Date.now();
+    const timeoutMs = requestTimeoutMs(options.timeoutMs, options.deadline);
     let response: AssistantMessage;
     try {
       response = await completeClassifierAttempt(
@@ -685,7 +704,7 @@ export async function classifyWithRetry(
           env: classifier.env,
           maxTokens,
           ...(temperature === undefined ? {} : { temperature }),
-          ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+          ...(timeoutMs === undefined ? {} : { timeoutMs }),
           ...(options.reasoningLevel === undefined
             ? {}
             : { reasoning: options.reasoningLevel }),
@@ -731,7 +750,7 @@ export async function classifyWithRetry(
   };
 }
 
-/** Run the one-token conservative gate, then detailed review only when requested. */
+/** Run the one-token conservative gate, then the detailed review unless the gate answered exactly 0. */
 export async function classifyInStages(
   completeFn: ClassifierCompletionFn,
   classifier: {
@@ -785,6 +804,7 @@ export async function classifyInStages(
         sessionId: options.sessionId,
         cacheRetention: "short",
         timeoutMs: options.timeoutMs,
+        deadline: options.deadline,
         reasoningLevel: options.reasoningLevel,
         onAttempt: options.onAttempt,
       },
@@ -820,6 +840,7 @@ export async function classifyInStages(
   }
 
   const fastStarted = Date.now();
+  const fastTimeoutMs = requestTimeoutMs(options.timeoutMs, options.deadline);
   let fastResponse: AssistantMessage;
   try {
     fastResponse = await completeClassifierAttempt(
@@ -837,9 +858,7 @@ export async function classifyInStages(
         ...(options.reasoningLevel === undefined
           ? {}
           : { reasoning: options.reasoningLevel }),
-        ...(options.timeoutMs === undefined
-          ? {}
-          : { timeoutMs: options.timeoutMs }),
+        ...(fastTimeoutMs === undefined ? {} : { timeoutMs: fastTimeoutMs }),
         sessionId: options.sessionId,
         cacheRetention: "short",
       },
@@ -880,17 +899,7 @@ export async function classifyInStages(
       reason: "Fast classifier found no policy-relevant risk.",
     };
   }
-  if (fastText !== "1") {
-    const reason =
-      "Fast classifier response was not 0 or 1 after trimming whitespace; auto mode fails closed.";
-    return {
-      decision: "block",
-      tier: "none",
-      reason,
-      failure: { kind: "invalid-response", message: reason, stage: "fast" },
-    };
-  }
-
+  // Prose or any other answer is not a clear 0, so it gets the detailed review.
   return runDetailedStage();
 }
 
@@ -947,6 +956,7 @@ export async function classifyDetailed(
       sessionId: options.sessionId,
       cacheRetention: "short",
       timeoutMs: options.timeoutMs,
+      deadline: options.deadline,
       reasoningLevel: options.reasoningLevel,
       onAttempt: options.onAttempt,
     },
@@ -979,6 +989,7 @@ export const defaultClassifyAction: ClassifyAction = async (
   hints,
   controls = describeActiveControls(ctx.cwd),
 ): Promise<ClassifyResult> => {
+  const decisionStarted = Date.now();
   const systemPrompt = buildClassifierPrompt(config, controls);
   const transcript = buildClassifierTranscript(ctx, {
     maxUserTokens: config.maxUserTranscriptTokens,
@@ -993,6 +1004,16 @@ export const defaultClassifyAction: ClassifyAction = async (
     createdPaths && `\n\n${createdPaths}`
   }${buildExtensionNotes(notes)}`;
   const bridge = await loadOmpBridge();
+  const deadline = decisionStarted +
+    decisionBudgetMs(config.classifierTimeoutMs, bridge?.toolCallTimeoutMs());
+  // Judge and Jev requests keep their own timeout but must also end by the deadline.
+  const deadlineConfig = (): EffectiveConfig => ({
+    ...config,
+    classifierTimeoutMs: Math.min(
+      config.classifierTimeoutMs,
+      Math.max(0, deadline - Date.now()),
+    ),
+  });
   if (jevModelId(config.classifierModel)) {
     // Jev has no fast stage; it only needs the analysis notes beside the action.
     const jevAction = hints?.notes?.length
@@ -1001,15 +1022,15 @@ export const defaultClassifyAction: ClassifyAction = async (
     // A TypeSafe key keeps the direct request. Under OMP without one, OMP's own
     // credentials (for example OpenRouter's) answer through the judge role chain.
     return bridge && !jevApiKey()
-      ? classifyWithOmpJudge({ bridge, ctx, config, systemPrompt, contextText, action: jevAction })
-      : classifyWithJev(config, jevAction, contextText, systemPrompt, ctx.signal);
+      ? classifyWithOmpJudge({ bridge, ctx, config: deadlineConfig(), systemPrompt, contextText, action: jevAction })
+      : classifyWithJev(deadlineConfig(), jevAction, contextText, systemPrompt, ctx.signal);
   }
   const judgeAttempts: ClassifierIoAttempt[] = [];
   if (config.classifierStrategy === "hybrid" && !hints?.skipJudge && bridge) {
     const judged = await runJudge({
       bridge,
       ctx,
-      config,
+      config: deadlineConfig(),
       systemPrompt,
       contextText,
       action,
@@ -1100,6 +1121,7 @@ export const defaultClassifyAction: ClassifyAction = async (
         sessionId: classifierCacheSessionId(ctx),
         fastClassifierMaxTokens: config.fastClassifierMaxTokens,
         timeoutMs: config.classifierTimeoutMs,
+        deadline,
         reasoningLevel: completionPlan.reasoningLevel,
         skipFastStage: hints?.skipFastStage,
         onAttempt: (attempt) => attempts.push(attempt),
@@ -1119,8 +1141,19 @@ export const defaultClassifyAction: ClassifyAction = async (
   };
 
   const result = await classifyWithFallback(models, classifyWithModel, {
-    budgetMs: config.classifierTimeoutMs * DECISION_BUDGET_TIMEOUTS,
+    budgetMs: Math.max(0, deadline - Date.now()),
     signal: ctx.signal,
+    // Lets a decision that sent no request, e.g. every candidate cooling down, still log its I/O.
+    io: {
+      model: formatModelSpec(models[0]!),
+      reasoning: createClassifierCompletionPlan(
+        models[0]!,
+        config.classifierReasoningLevel,
+        rawComplete,
+        simpleComplete,
+      ).reasoning,
+      prompt: ioPrompt,
+    },
   });
   // Keep the judge's attempt (and its cost) in the log next to the escalation.
   return result.io === undefined || judgeAttempts.length === 0

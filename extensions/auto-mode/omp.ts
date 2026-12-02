@@ -46,6 +46,12 @@ export type OmpBridge = {
   hasCalibratedJudge(registry: ExtensionModelRegistry): boolean;
   /** Model roles that can serve as the classifier: chat roles plus `judge`, built-in and custom. */
   roleNames(): string[];
+  /**
+   * OMP's active-work limit for a `tool_call` handler
+   * (`extensionHandlers.toolCallTimeoutMs`). A slower handler fails the tool
+   * with a host error instead of returning its block.
+   */
+  toolCallTimeoutMs(): number;
 };
 
 let bridge: OmpBridge | undefined;

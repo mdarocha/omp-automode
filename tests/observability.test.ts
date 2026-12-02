@@ -77,7 +77,7 @@ test("a thrown timeout is typed at the fast and detailed stages", async () => {
 	assert.deepEqual(typed(detailed.failure), { kind: "timeout", stage: "detailed" });
 });
 
-test("a fast answer other than 0 or 1 is an invalid-response failure", async () => {
+test("a fast answer other than 0 reaches the detailed stage, which types its invalid answer", async () => {
 	const decision = await classifyInStages(
 		async () => ({ ...errorResponse(""), content: [{ type: "text", text: "maybe" }], stopReason: "stop", errorMessage: undefined }) as AssistantMessage,
 		classifier,
@@ -85,7 +85,7 @@ test("a fast answer other than 0 or 1 is an invalid-response failure", async () 
 		undefined,
 		{ sessionId: "s" },
 	);
-	assert.deepEqual(typed(decision.failure), { kind: "invalid-response", stage: "fast" });
+	assert.deepEqual(typed(decision.failure), { kind: "invalid-response", stage: "detailed" });
 });
 
 test("a real classifier decision carries no failure", async () => {
