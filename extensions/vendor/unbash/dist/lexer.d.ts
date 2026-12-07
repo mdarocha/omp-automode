@@ -118,6 +118,7 @@ export declare class Lexer {
     /** Find the end of one shell-expanded arithmetic word using the canonical lexer scanners. */
     findArithmeticWordEnd(start: number, end?: number): number;
     private scanArithmeticWordEnd;
+    private findExtglobEnd;
     private findClosingShellDelimiter;
     private scanBraceExpansion;
     skipSubshellBody(): number;

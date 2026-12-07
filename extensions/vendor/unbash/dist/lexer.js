@@ -164,6 +164,35 @@ function skipBlanks(source, pos, end) {
     }
     return pos;
 }
+function isMetachar(ch) {
+    return ch < 128 && (charType[ch] & 1) !== 0;
+}
+// Whether the `case` word ending at `pos` can open `case WORD [newlines] in`. It cannot when the word
+// goes on, when `;`, `&`, `|`, `)` or a line break takes the subject's place, or when anything but
+// `in` follows a plain subject: such a `case` is an argument. Other subjects keep the keyword reading.
+function opensCaseStatement(src, pos, end) {
+    let p = skipLineContinuations(src, pos, end);
+    if (p < end && !isMetachar(src.charCodeAt(p)))
+        return false;
+    const subject = (p = skipBlanks(src, p, end));
+    while (p < end && (src.charCodeAt(p) >= 128 || charType[src.charCodeAt(p)] === 0))
+        p++;
+    if (p >= end)
+        return true;
+    const next = src.charCodeAt(p);
+    if (next === CH_SEMI || next === CH_AMP || next === CH_PIPE || next === CH_RPAREN)
+        return false;
+    if (p === subject)
+        return next !== CH_NL;
+    if (next !== CH_SPACE && next !== CH_TAB && next !== CH_NL)
+        return true;
+    for (p = skipBlanks(src, p, end); p < end && src.charCodeAt(p) === CH_NL;)
+        p = skipBlanks(src, p + 1, end);
+    if (p >= end || src.charCodeAt(p) === CH_HASH)
+        return true;
+    const after = skipLineContinuations(src, p + 2, end);
+    return src.startsWith("in", p) && (after >= end || isMetachar(src.charCodeAt(after)));
+}
 const arithmeticWordDelimiter = new Uint8Array(128);
 for (const ch of [
     CH_TAB,
@@ -717,8 +746,51 @@ export class Lexer {
         }
         return this.pos;
     }
-    // Only array assignment bodies take comments and leading `[` subscripts and reject operators;
-    // extglob shares this scanner, and `#` is pattern data there.
+    // Bash ends an extglob group at the `)` that balances it, counting parentheses as written: only
+    // quotes and backslashes are opaque, so a `)` inside `${…}`, `$(…)` or `<(…)` can close the group.
+    findExtglobEnd(start) {
+        const src = this.src;
+        const len = this.srcEnd;
+        const savedPos = this.pos;
+        const savedUnbalanced = this._unbalanced;
+        let depth = 1;
+        let pos = start;
+        while (pos < len) {
+            const ch = src.charCodeAt(pos);
+            if (ch === CH_RPAREN && --depth === 0)
+                break;
+            if (ch === CH_LPAREN)
+                depth++;
+            if (ch === CH_BACKSLASH) {
+                pos += 2;
+            }
+            else if (ch === CH_SQUOTE || ch === CH_DQUOTE) {
+                this.pos = pos + 1;
+                if (ch === CH_SQUOTE)
+                    this.skipSQ();
+                else
+                    this.skipDQ();
+                pos = this.pos;
+            }
+            else if (ch === CH_BACKTICK) {
+                pos++;
+                while (pos < len && src.charCodeAt(pos) !== CH_BACKTICK)
+                    pos += src.charCodeAt(pos) === CH_BACKSLASH ? 2 : 1;
+                pos++;
+            }
+            else if (ch === CH_DOLLAR && src.charCodeAt(pos + 1) === CH_SQUOTE) {
+                pos = decodeAnsiCQuoted(src, pos + 2, len).end;
+            }
+            else {
+                // `$$` consumes its second `$`, so a quote after it is plain.
+                pos += ch === CH_DOLLAR && src.charCodeAt(pos + 1) === CH_DOLLAR ? 2 : 1;
+            }
+        }
+        this.pos = savedPos;
+        this._unbalanced = savedUnbalanced;
+        return pos < len ? pos : -1;
+    }
+    // Only array assignment bodies take comments and leading `[` subscripts and reject operators.
     findClosingShellDelimiter(start, end, closing, array = false, braces = true, bracketStarts, failedBrackets) {
         const savedPos = this.pos;
         const savedEnd = this.srcEnd;
@@ -899,7 +971,7 @@ export class Lexer {
                     pos = this.pos;
                 }
                 else if (ch === CH_LPAREN && isExtglobOpen(src.charCodeAt(pos - 1))) {
-                    const close = this.findClosingShellDelimiter(pos + 1, len, CH_RPAREN);
+                    const close = this.findExtglobEnd(pos + 1);
                     if (close === -1)
                         break;
                     pos = close + 1;
@@ -1203,39 +1275,14 @@ export class Lexer {
     buildWordParts(startPos) {
         this._buildParts = true;
         this.pos = startPos;
-        // Handle process substitution words <(...) and >(...)
-        const ch = this.src.charCodeAt(startPos);
-        if ((ch === 0x3c /* < */ || ch === 0x3e) /* > */ &&
-            startPos + 1 < this.srcEnd &&
-            this.src.charCodeAt(startPos + 1) === 0x28 /* ( */) {
-            this.pos = startPos + 2;
-            const inner = this.extractBalanced();
-            const text = this.src.slice(startPos, this.pos);
-            const part = this.processSubstitution(startPos, text, ch === 0x3c ? "<" : ">", inner);
-            // Continue reading any trailing word text (e.g., suffix after proc sub)
-            if (this.pos < this.srcEnd) {
-                this.readWordText();
-                if (this._wordParts) {
-                    this._wordParts.unshift(part);
-                }
-                else {
-                    this._wordParts = [part];
-                }
-            }
-            else {
-                this._wordParts = [part];
-            }
-        }
-        else {
-            this.readWordText();
-            // A command word whose subscript holds a blank was bounded by the matched-pair rescan, so
-            // its parts need the same scan.
-            if (this.pos < this.srcEnd &&
-                this._wordAssignmentState !== undefined &&
-                this._wordAssignmentState >= ASSIGNMENT_INDEX_BASE) {
-                this.pos = startPos;
-                this.readWordText(true);
-            }
+        this.readWordText();
+        // A command word whose subscript holds a blank was bounded by the matched-pair rescan, so
+        // its parts need the same scan.
+        if (this.pos < this.srcEnd &&
+            this._wordAssignmentState !== undefined &&
+            this._wordAssignmentState >= ASSIGNMENT_INDEX_BASE) {
+            this.pos = startPos;
+            this.readWordText(true);
         }
         return this._wordParts;
     }
@@ -1578,7 +1625,9 @@ export class Lexer {
                 break;
             ch = src.charCodeAt(pos);
             if (ch === CH_NL && ctx === LexContext.TestMode) {
-                pos++;
+                this.pos = pos + 1;
+                this.consumePendingHereDocs();
+                pos = this.pos;
                 continue;
             }
             if (ch !== CH_HASH)
@@ -1717,7 +1766,7 @@ export class Lexer {
         const nextPos = skipLineContinuations(src, this.pos, this.srcEnd);
         const next = nextPos < this.srcEnd ? src.charCodeAt(nextPos) : 0;
         if (next === CH_LPAREN && nextPos === this.pos) {
-            this.readProcessSubstitution(out, ch === CH_LT ? "<" : ">", tokenStart);
+            this.readProcessSubstitution(out, tokenStart);
             return true;
         }
         let op = "";
@@ -1781,19 +1830,6 @@ export class Lexer {
         this.skipSpacesAndTabs();
         if (this.pos < this.srcEnd) {
             const nc = src.charCodeAt(this.pos);
-            if ((nc === CH_LT || nc === CH_GT) && this.pos + 1 < this.srcEnd && src.charCodeAt(this.pos + 1) === CH_LPAREN) {
-                const psStart = this.pos;
-                this.pos += 2;
-                this.extractBalanced();
-                if (this._unbalanced)
-                    this.errors.push({ message: "unterminated process substitution", pos: psStart });
-                const psText = src.slice(psStart, this.pos);
-                setToken(out, Token.Redirect, op, tokenStart, this.pos);
-                out.content = psText;
-                out.targetPos = psStart;
-                out.targetEnd = this.pos;
-                return true;
-            }
             const targetPos = this.pos;
             if (nc !== CH_NL && nc !== CH_HASH)
                 this.readRedirectTargetText();
@@ -1818,13 +1854,10 @@ export class Lexer {
         out.targetPos = targetPos;
         out.targetEnd = hasTarget ? this.pos : targetPos;
     }
-    readProcessSubstitution(out, operator, tokenStart) {
-        this.pos++; // skip (
-        this.extractBalanced();
-        if (this._unbalanced)
-            this.errors.push({ message: "unterminated process substitution", pos: tokenStart });
-        const text = this.src.slice(tokenStart, this.pos);
-        setToken(out, Token.Word, text, tokenStart, this.pos);
+    readProcessSubstitution(out, tokenStart) {
+        this.pos = tokenStart;
+        this.readWordText(false, LexContext.Normal, true);
+        setSpanToken(out, Token.Word, tokenStart, this.pos, this._wordRaw);
     }
     // The delimiter is the word after quote removal: quote and escape segments may
     // appear anywhere in the word, any of them makes the heredoc quoted, and inside
@@ -2255,6 +2288,7 @@ export class Lexer {
         if (pos >= len ||
             (charType[exitCh] & 1 &&
                 !(exitCh === CH_LPAREN && pos > fastStart && extglobPrefix[src.charCodeAt(pos - 1)]) &&
+                !((exitCh === CH_LT || exitCh === CH_GT) && src.charCodeAt(pos + 1) === CH_LPAREN) &&
                 !subscripts)) {
             this.pos = pos;
             this._wordText = (this._buildParts || this._buildValue) && pos > fastStart ? src.slice(fastStart, pos) : "";
@@ -2365,7 +2399,9 @@ export class Lexer {
                             skipLineContinuations(src, assignmentOperatorPos(assignmentState) + 1, len) === pos))
                         break;
                     const innerStart = pos + 1;
-                    const close = this.findClosingShellDelimiter(innerStart, len, CH_RPAREN, prefixChar === CH_EQ);
+                    const close = prefixChar === CH_EQ
+                        ? this.findClosingShellDelimiter(innerStart, len, CH_RPAREN, true)
+                        : this.findExtglobEnd(innerStart);
                     if (close === -1 && !scanning && !subscripts && assignmentState >= ASSIGNMENT_INDEX_BASE)
                         break;
                     if (ctx === LexContext.CommandStart &&
@@ -2416,6 +2452,39 @@ export class Lexer {
                         else if (bp) {
                             litBuf += eg;
                             hasGlobs = hasGlobs || hasGlobCharacters(eg);
+                        }
+                    }
+                    continue;
+                }
+                // A process substitution is a word part: text on either side joins the same word.
+                if ((ch === CH_LT || ch === CH_GT) && pos + 1 < len && src.charCodeAt(pos + 1) === CH_LPAREN) {
+                    const psStart = pos;
+                    if (assignmentState >= 0 && assignmentState < ASSIGNMENT_INDEX_BASE)
+                        assignmentState = ASSIGNMENT_INVALID;
+                    keywordEligible = false;
+                    hasExpansions = true;
+                    this.pos = pos + 2;
+                    const inner = this.extractBalanced();
+                    if (this._unbalanced)
+                        this.errors.push({ message: "unterminated process substitution", pos: psStart });
+                    pos = this.pos;
+                    lastValueChar = src.charCodeAt(pos - 1);
+                    if (bt) {
+                        const raw = src.slice(psStart, pos);
+                        text += raw;
+                        if (bp) {
+                            if (psStart > litStart) {
+                                parts.push({
+                                    type: "Literal",
+                                    pos: litStart,
+                                    end: psStart,
+                                    value: litBuf,
+                                    text: src.slice(litStart, psStart),
+                                });
+                                litBuf = "";
+                            }
+                            parts.push(this.processSubstitution(psStart, raw, ch === CH_LT ? "<" : ">", inner));
+                            litStart = pos;
                         }
                     }
                     continue;
@@ -2690,6 +2759,9 @@ export class Lexer {
         let litStart = 0;
         let preserveLiteral = false;
         let hasGlobs = false;
+        // Bash pairs the literal single quotes of a quoted operand while reading it, so `$'` cannot open
+        // ANSI-C quoting where its quote closes such a pair.
+        let singleQuoted = false;
         if (bp) {
             parts = [];
             litStart = pos;
@@ -2787,7 +2859,7 @@ export class Lexer {
                 }
                 continue;
             }
-            if (ch === CH_DOLLAR) {
+            if (ch === CH_DOLLAR && !(singleQuoted && src.charCodeAt(pos + 1) === CH_SQUOTE)) {
                 const dollarStart = pos;
                 this.pos = pos;
                 this.readDollar(insideDoubleQuotes);
@@ -2863,6 +2935,8 @@ export class Lexer {
                 }
                 continue;
             }
+            if (ch === CH_SQUOTE)
+                singleQuoted = !singleQuoted;
             text += src[pos];
             if (bp) {
                 litBuf += src[pos];
@@ -3981,11 +4055,15 @@ export class Lexer {
             }
         }
         // Slow path: just track position (source is copied verbatim, so slice at end)
+        const errorCount = this._errors?.length ?? 0;
         let caseDepth = 0;
         // Parentheses opened since the innermost `case` began. A `)` only terminates a case
         // pattern when nothing is open — otherwise it closes a pattern's leading `(`, an
         // extglob group, or a subshell in the case body, and must rebalance `depth`.
         let caseParens = 0;
+        // `case` words that cannot open a statement. The next `esac` is taken as such a word's argument
+        // partner (`echo case esac`, `[[ case && esac ]]`) rather than the end of a statement.
+        let argumentCases = 0;
         // Word-form parens resume mid-word; grammar parens resume where `#` can open a comment.
         const wordStartAfterParen = [];
         let pendingDelims = null;
@@ -4116,6 +4194,7 @@ export class Lexer {
                     depth = scope.depth + 1;
                     caseDepth = 0;
                     caseParens = 0;
+                    argumentCases = 0;
                     wordStartAfterParen.length = scope.parens + 1;
                     ch = CH_RPAREN;
                 }
@@ -4145,6 +4224,7 @@ export class Lexer {
                         parens: wordStartAfterParen.length,
                         caseDepth,
                         caseParens,
+                        argumentCases,
                         arithBase,
                         arithExtent,
                         substitutions,
@@ -4153,6 +4233,7 @@ export class Lexer {
                     });
                     caseDepth = 0;
                     caseParens = 0;
+                    argumentCases = 0;
                     arithBase = -1;
                     arithExtent = false;
                     checkedGrammar = false;
@@ -4211,6 +4292,7 @@ export class Lexer {
                         scripts.pop();
                         caseDepth = scope.caseDepth;
                         caseParens = scope.caseParens;
+                        argumentCases = scope.argumentCases;
                         arithBase = scope.arithBase;
                         arithExtent = scope.arithExtent;
                         substitutions = scope.substitutions;
@@ -4333,15 +4415,18 @@ export class Lexer {
                             src.charCodeAt(wStart + 1) === 97 &&
                             src.charCodeAt(wStart + 2) === 115 &&
                             src.charCodeAt(wStart + 3) === 101) {
-                            caseDepth++;
+                            if (opensCaseStatement(src, this.pos, len))
+                                caseDepth++;
+                            else
+                                argumentCases++;
                         }
                         else if (c0 === 101 &&
                             src.charCodeAt(wStart + 1) === 115 &&
                             src.charCodeAt(wStart + 2) === 97 &&
-                            src.charCodeAt(wStart + 3) === 99 &&
-                            caseDepth > 0) {
-                            caseDepth--;
-                            if (caseDepth === 0)
+                            src.charCodeAt(wStart + 3) === 99) {
+                            if (argumentCases > 0)
+                                argumentCases--;
+                            else if (caseDepth > 0 && --caseDepth === 0)
                                 caseParens = 0;
                         }
                     }
@@ -4352,6 +4437,21 @@ export class Lexer {
                     wordStart = wc < 128 && (charType[wc] & 1) !== 0;
                     this.pos++;
                 }
+            }
+        }
+        // The scan ran out of input, for example after taking `<<` in a subscript for a heredoc or an
+        // argument `case` for a keyword: the grammar decides. Inputs the scan closes never get here.
+        if (useGrammar && !quoteOnly && this._nestingDepth < MAX_SYNTAX_NESTING) {
+            const end = this.findSubstitutionEnd(start, len);
+            if (end !== -1) {
+                const errors = this._errors;
+                if (errors !== null && errors.length > errorCount) {
+                    const kept = errors.slice(errorCount).filter((error) => error.pos < end);
+                    errors.length = errorCount;
+                    errors.push(...kept);
+                }
+                this.pos = end;
+                return bt ? src.slice(start, end - 1) : "";
             }
         }
         // Ran out of input before the closing paren. A quoted scan owns the `$(` it opened: the
