@@ -3,7 +3,7 @@ import { LexContext, Token, Lexer, TokenValue } from "./lexer.js";
 import { MAX_SYNTAX_NESTING } from "./limits.js";
 import { parseArithmeticWithParts } from "./arithmetic-parts.js";
 import { computeBareWordParts, wordPartsResolver, embeddedPartsResolver } from "./parts.js";
-import { createSubstitutionContext, substitutionBoundaries } from "./substitution-context.js";
+import { createSubstitutionContext, substitutionBoundaries, substitutionFailures, } from "./substitution-context.js";
 import { WordImpl } from "./word.js";
 import { AssignmentImpl } from "./assignment.js";
 import { CommandImpl } from "./command.js";
@@ -295,6 +295,8 @@ class SubstitutionLexer extends Lexer {
     }
 }
 function findSubstitutionEnd(source, start, end, depth, context) {
+    if (end <= (context.failures?.get(start) ?? -1))
+        return -1;
     const boundaries = new Map([[start, undefined]]);
     const pending = [{ start, end, depth }];
     // Resolve nested requests before retrying their enclosing boundary, without growing the JavaScript stack.
@@ -307,6 +309,10 @@ function findSubstitutionEnd(source, start, end, depth, context) {
             boundaries.set(boundary.start, found);
             if (found !== -1)
                 substitutionBoundaries(context).set(boundary.start, found);
+            else {
+                const failures = substitutionFailures(context);
+                failures.set(boundary.start, Math.max(failures.get(boundary.start) ?? -1, boundary.end));
+            }
             pending.pop();
         }
     }
