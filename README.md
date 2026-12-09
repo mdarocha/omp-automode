@@ -220,7 +220,7 @@ The extension blocks these before any allow or classifier decision:
 - cron, launch agent, and system service persistence
 - TLS/certificate/auth weakening patterns
 - root, home, and system-path destructive deletes. Subtrees of validated launcher-declared temp directories are treated as disposable. Declared roots that alias `HOME`, `/`, or a system root, or that contain `HOME`, are rejected instead.
-- edits to the loaded extension, `.pi/automode*` config files, and Pi permission and settings files. Other checkouts of this extension's source, such as a git clone or worktree, are ordinary project code. See [Active controls](docs/automode-classifier-flow.md#active-controls).
+- edits to the loaded extension, `.pi/automode*` and `.omp/automode*` config files, the global automode config directory, and Pi permission and settings files. Other checkouts of this extension's source, such as a git clone or worktree, are ordinary project code. See [Active controls](docs/automode-classifier-flow.md#active-controls).
 
 After these checks, pi-automode applies `permissions.allow`. Protected `write` and `edit` targets continue to the classifier.
 
@@ -246,6 +246,7 @@ Pi AI requests schema-constrained sampling with `strict: "prefer"`. Supported pr
 
 Both stages receive the complete current tool input in a dedicated message. Transcript truncation cannot remove action content. If the exact input cannot fit in the classifier context, auto mode blocks the call.
 
+Auto mode records paths that the session's own allowed `mkdir`, `mktemp`, `git clone`, `gh repo clone`, `git worktree add`, and new-file `write` calls created, and lists the 30 newest to the classifier. Cleaning up such a path no longer counts as deleting files that existed before the session, even when the creating call has left the transcript window. A path is recorded only after the call returned without an error and only if it did not exist beforehand. The list does not override permission rules, hard-deny checks, `deniedPaths`, or protected paths. See [Auto-mode classifier flow](docs/automode-classifier-flow.md#paths-created-by-this-session).
 Classifier evidence uses newline-delimited JSON records with `kind` (`user`, `delegation`, or `tool`) and `content` fields. Human instructions and verified built-in `ask` answers use `user`; agent-authored assignments use `delegation`; assistant tool-call payloads use `tool`. JSON escaping keeps embedded newlines, labels, and JSON-looking text inside their original content rather than creating new human records. OMP workers also receive retained human instructions and verified built-in `ask` answers from their live parent sessions in this process. Ancestor tool output and agent-authored assignments are excluded. Human intent anchors take priority over delegated text within the transcript budget. Later human restrictions control; an assignment cannot grant consent or expand human-approved scope.
 
 Evidence content is truncated before JSON serialization. Approximate transcript budgets count content, excluding JSON metadata and escaping overhead; the complete serialized request still undergoes context-window checks. A final `{"kind":"omitted"}` record marks omitted or truncated evidence.

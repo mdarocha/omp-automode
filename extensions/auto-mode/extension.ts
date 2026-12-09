@@ -125,15 +125,12 @@ import {
 import { analyzeReadOnlyBash, readOnlyBashPolicy } from "./read-only-bash.ts";
 import { isInsideReadOnlyRoot, isPlainFilePath } from "./read-only-roots.ts";
 import {
-  registerParentContextSource,
-  releaseParentContextSource,
-} from "./parent-session.ts";
-import {
   describeActiveControls,
   extractInputPath,
   isInside,
   isProtectedPath,
   isSafetyControlPath,
+  registerOmpAgentDir,
   resolvePathForPolicy,
   resolveToolInputPath,
   resolveToolInputPaths,
@@ -148,6 +145,8 @@ import {
 } from "./provenance.ts";
 import {
   actionSummary,
+  agentIdentity,
+  enabledSource,
   formatDenials,
   initialState,
   type PersistedState,
@@ -159,7 +158,6 @@ import {
   statusLine,
   type StatusTheme,
   statusText,
-  classifierStatusLines,
 } from "./state.ts";
 import { deniedGrepResultFiles, narrowGrepSearch } from "./search-scope.ts";
 import { gateUrlSchemePath } from "./url-schemes.ts";
@@ -191,9 +189,9 @@ import type {
 import { safeJson, truncateMiddle, wasTruncated } from "./utils.ts";
 
 const INSPECT_TOOL = "automode_inspect";
+const INSPECTION_ALLOW_REASON = "Extension-owned read-only inspection tool";
 /** A reason may already end its sentence; the unavailable notice adds its own. */
 const TRAILING_PERIODS = /\.+$/;
-const EVAL_TOOL = "eval";
 const INSPECTION_ACTIONS = ["status", "config", "defaults", "denials"] as const;
 type InspectionAction = (typeof INSPECTION_ACTIONS)[number];
 
@@ -372,8 +370,7 @@ function logClassifierIo(decision: ClassifyResult, log: LogCtx): void {
   log.classifierStage = decision.io?.attempts.at(-1)?.stage ?? decision.failure?.stage;
   log.resolvedModel = decision.io?.model;
   if (decision.reasoning) log.reasoning = decision.reasoning;
-  else if (decision.io) log.reasoning = decision.io.reasoning;
-  log.classifier = decision.classifier;
+  if (decision.io) log.reasoning = decision.io.reasoning;
   if (!log.logger.enabled || !decision.io) return;
 
   for (const attempt of decision.io.attempts) {
@@ -476,6 +473,8 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
     let enabledOverride: EnabledOverride = {};
     let sessionRegistration: SessionRegistration | undefined;
     let loadedContext = "";
+    /** Classifier calls awaiting a model response; parallel tool calls can overlap. */
+    let classifierCallsInFlight = 0;
     let hubEntry: HubEntry | undefined;
     let globalConfigNoticeShown = false;
     let sessionRecord: SessionRecord | undefined;
@@ -650,6 +649,15 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       );
     }
 
+    function configSourcesReport() {
+      return {
+        runtime: locations.runtime,
+        agentDir: locations.agentDir,
+        global: globalConfig.activePath,
+        ...loadResult.sources,
+      };
+    }
+
     async function classifierLabel(ctx: ExtensionContext): Promise<string> {
       return describeClassifierModel(
         ctx,
@@ -694,6 +702,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       if (action === "config") {
         return {
           config: cfg,
+          configSources: configSourcesReport(),
           classifier,
           logFile: resolveLogPath(
             ctx.sessionManager.getSessionFile?.(),
@@ -749,15 +758,24 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       state.lastReason = denial.reason;
       state.lastDecisionKind = denial.kind;
       pushDenial(state, denial);
-      if (denial.kind === "classifier" && logCtx.failure) {
+      if (
+        (denial.kind === "classifier" || denial.kind === "classifier-unavailable") &&
+        logCtx.failure
+      ) {
+        // Typed fields only: `failure.message` is provider text and stays out
+        // of what `automode_inspect` shows the model.
+        const { kind, stage, retryAfterMs } = logCtx.failure;
         pushClassifierError(state, {
-          ...logCtx.failure,
+          kind,
+          ...(stage === undefined ? {} : { stage }),
+          ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
           timestamp: denial.timestamp,
           model: logCtx.resolvedModel ?? logCtx.classifierModel,
         });
       }
       persist();
       updateUi(ctx);
+      hubEntry?.decided("block", denial.toolName, denial.action);
       appendDecision(ctx, logCtx, {
         tool: denial.toolName,
         summary: denial.action,
@@ -790,6 +808,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       state.lastDecisionKind = kind;
       persist();
       updateUi(ctx);
+      hubEntry?.decided("allow", toolName, summary);
       appendDecision(ctx, logCtx, {
         tool: toolName,
         summary,
@@ -868,17 +887,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
     }
 
     pi.on("session_start", (_event, ctx) => {
-      loadResult = loadConfigWithDiagnostics(
-        ctx.cwd,
-        projectIsTrusted(ctx),
-      );
-      config = loadResult.config;
-      configDiagnostics = loadResult.diagnostics;
-      const restored = restoreState(ctx);
-      state = restored.state;
-      sessionRegistration?.unregister();
-      sessionRegistration = registerSession(ctx, restored.enabledOverride);
-      enabledOverride = sessionRegistration.enabledOverride;
+      initialiseSession(ctx, "session-start");
       if (
         ctx.hasUI &&
         globalConfig.notification &&
@@ -891,18 +900,20 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         globalConfigNoticeShown = true;
       }
       updateUi(ctx);
-      hubEntry?.dispose();
-      hubEntry = undefined;
-      const agent = agentIdentity(ctx);
-      const registry = agent ? globalHubRegistry(pi) : undefined;
-      if (agent && registry) {
-        hubEntry = createHubEntry(registry, agent);
-      }
     });
 
-    pi.on("session_shutdown", () => {
+    pi.on("session_shutdown", (_event, ctx) => {
+      hubEntry?.dispose();
+      hubEntry = undefined;
       sessionRegistration?.unregister();
       sessionRegistration = undefined;
+      sessionInit = undefined;
+      if (sessionRecord) {
+        releaseAskSession(ctx, sessionRecord);
+      }
+      for (const pending of pendingAsks) {
+        pending.abort();
+      }
     });
 
     pi.on("before_agent_start", (event, ctx) => {
@@ -1094,10 +1105,10 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         if (!target) {
           continue;
         }
-        if (!ctx.hasUI) {
-          const matchedCommand = matchedCommandSummary(
-            matchingBashCommandText(pattern, target.bashAnalysis),
-          );
+        const matchedCommand = matchedCommandSummary(
+          matchingBashCommandText(pattern, target.bashAnalysis),
+        );
+        const blockAsk = (reason: string) => {
           if (isOwnedInspection) state.checkedActions += 1;
           return block(ctx, {
             timestamp: Date.now(),
@@ -1304,18 +1315,22 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
             !askRequiresClassifier &&
             READ_ONLY_TOOLS.has(event.toolName) &&
             isPlainFilePath(inputPath) &&
-            isInsideReadOnlyRoot(policyPath, cfg.readOnlyRoots) &&
-            !isSafetyControlPath(policyPath, ctx.cwd) &&
-            !isProtectedPath(
-              policyPath,
-              resolvePathForPolicy(ctx.cwd) ?? ctx.cwd,
-              cfg.protectedPaths,
+            targets.every(({ policyPath }) =>
+              isInsideReadOnlyRoot(policyPath, cfg.readOnlyRoots) &&
+              !isSafetyControlPath(policyPath, ctx.cwd) &&
+              !isProtectedPath(
+                policyPath,
+                resolvePathForPolicy(ctx.cwd) ?? ctx.cwd,
+                cfg.protectedPaths,
+              )
             )
           ) {
             return allow(
               ctx,
               "read-only-root",
-              `Path inside read-only root: ${policyPath}`,
+              `Path inside read-only root: ${
+                targets.map(({ policyPath }) => policyPath).join(", ")
+              }`,
               event.toolName,
               summary,
               logCtx,
@@ -1843,6 +1858,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           safeJson(
             {
               config: effectiveConfig(),
+              configSources: configSourcesReport(),
               classifier: await classifierLabel(ctx),
               logFile,
               diagnostics: configDiagnostics,

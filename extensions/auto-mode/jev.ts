@@ -184,7 +184,7 @@ export async function classifyWithJev(
     const reason = "Exact tool input cannot fit in Jev's context without truncation; auto mode fails closed.";
     return {
       decision: "block", tier: "none", reasoning, reason,
-      failure: { kind: "format", message: reason },
+      failure: { kind: "context-limit", message: reason, stage: "detailed" },
     };
   }
 
@@ -226,7 +226,7 @@ export async function classifyWithJev(
         const text = await response.text();
         controller.signal.throwIfAborted();
         failureReason = "Jev returned an invalid response; auto mode fails closed.";
-        failure = { kind: "format", message: failureReason };
+        failure = { kind: "invalid-response", message: failureReason };
         const raw: unknown = JSON.parse(text);
         if (!isJevResponse(raw)) throw new Error("Invalid Jev response");
         const parsed = outcomeDecision(raw.answers.outcome.probabilities);
@@ -255,7 +255,12 @@ export async function classifyWithJev(
         : "Jev request timed out; auto mode fails closed.";
       failure = { kind: signal?.aborted ? "aborted" : "timeout", message: failureReason };
     }
-    decision = { decision: "block", tier: "none", reason: failureReason, failure };
+    decision = {
+      decision: "block",
+      tier: "none",
+      reason: failureReason,
+      failure: { ...failure, stage: "detailed" },
+    };
     attempts.push({ stage: "detailed", attempt: 1, error: failureReason, durationMs: Date.now() - started });
   } finally {
     clearTimeout(timer);

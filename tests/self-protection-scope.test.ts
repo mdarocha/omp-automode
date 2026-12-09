@@ -170,6 +170,9 @@ test("default classifier sends the active controls of the call's working directo
 		baseConfig(),
 		action,
 		"",
+		[],
+		[],
+		undefined,
 		describeActiveControls("/work/proj", ["/custom/automode/config.json"]),
 	);
 
@@ -184,7 +187,7 @@ test("the hook gives the classifier the active controls for the call", async () 
 	createPiAutomode({
 		loadConfig: () => baseConfig(),
 		prepareGlobalConfig: () => ({ status: "current", activePath: "/custom/automode/config.json" }),
-		classifyAction: async (_ctx, _config, _action, _loaded, controls) => {
+		classifyAction: async (_ctx, _config, _action, _loaded, _notes, _created, _hints, controls) => {
 			seen.push(controls);
 			return { decision: "allow", tier: "none", reason: "ok" };
 		},
@@ -197,7 +200,12 @@ test("the hook gives the classifier the active controls for the call", async () 
 	assert.equal(seen.length, 1);
 	assert.deepEqual(seen[0]?.globalConfigPaths, ["/custom/automode/config.json"]);
 	assert.equal(seen[0]?.cwd, "/work/proj");
-	assert.deepEqual(seen[0]?.projectConfigPaths, ["/work/proj/.pi/automode.local.json", "/work/proj/.pi/automode.json"]);
+	assert.deepEqual(seen[0]?.projectConfigPaths, [
+		"/work/proj/.omp/automode.local.json",
+		"/work/proj/.omp/automode.json",
+		"/work/proj/.pi/automode.local.json",
+		"/work/proj/.pi/automode.json",
+	]);
 	assert.deepEqual(seen[0]?.extensionPaths, [...LOADED_EXTENSION_PATHS]);
 });
 

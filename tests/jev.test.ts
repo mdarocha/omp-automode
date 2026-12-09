@@ -135,7 +135,7 @@ test("Jev blocks malformed and incomplete answers instead of treating them as sa
 	const malformed = await defaultClassifyAction(createFakeCtx() as never, baseConfig({ classifierModel: "typesafe/jev-latest" }), "{}", "");
 	assert.equal(malformed.decision, "block");
 	assert.match(malformed.reason, /invalid response/);
-	assert.equal(malformed.failure?.kind, "format");
+	assert.equal(malformed.failure?.kind, "invalid-response");
 });
 
 test("Jev blocks missing credentials and provider errors without disclosing keys", async (t) => {
@@ -145,7 +145,7 @@ test("Jev blocks missing credentials and provider errors without disclosing keys
 	const missing = await defaultClassifyAction(createFakeCtx() as never, baseConfig({ classifierModel: "typesafe/jev-latest" }), "{}", "");
 	assert.equal(missing.decision, "block");
 	assert.match(missing.reason, /TYPESAFE_API_KEY/);
-	assert.equal(missing.failure?.kind, "auth");
+	assert.equal(missing.failure?.kind, "no-classifier");
 	process.env.TYPESAFE_API_KEY = "jev-test-key";
 	t.mock.method(globalThis, "fetch", async () => new Response("provider-body-jev-test-key", { status: 401 }));
 	const rejected = await defaultClassifyAction(createFakeCtx() as never, baseConfig({ classifierModel: "typesafe/jev-latest" }), "{}", "");
@@ -196,5 +196,5 @@ test("Jev blocks oversized actions without truncating or sending them", async (t
 	const result = await defaultClassifyAction(createFakeCtx() as never, baseConfig({ classifierModel: "typesafe/jev-latest" }), "x".repeat(150_000), "");
 	assert.equal(result.decision, "block");
 	assert.match(result.reason, /without truncation/);
-	assert.equal(result.failure?.kind, "format");
+	assert.equal(result.failure?.kind, "context-limit");
 });

@@ -2,10 +2,19 @@ import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-a
 
 type EvidenceSessionManager = Pick<
   ExtensionContext["sessionManager"],
-  "getBranch" | "getSessionFile"
+  "getBranch" | "getSessionFile" | "getSessionId"
 > & { buildContextEntries?: () => SessionEntry[] };
 
-export type EnabledOverride = { value?: boolean };
+/**
+ * The `/automode on|off` choice for a main session and every subagent it
+ * spawns. `value` stays undefined until the user picks one, so the configured
+ * `enabled` applies.
+ */
+export type EnabledOverride = {
+  value?: boolean;
+  /** Session that created this object. Any other session holding it inherited the choice. */
+  owner?: string;
+};
 
 export type SessionEvidenceSource = {
   contextEntries: readonly SessionEntry[];
@@ -20,15 +29,21 @@ export type SessionRegistration = {
 
 type LiveSession = {
   sessionManager: EvidenceSessionManager;
-  parentFile: string | undefined;
+  parentKey: string | undefined;
   enabledOverride: EnabledOverride;
 };
 
 // OMP creates an extension instance per worker, but parent links name session
-// files. This process-local tree shares toggles without reading parent files.
-const sessionsByFile = new Map<string, LiveSession>();
+// files (task subagents) or session ids (`/tan` clones). This process-local
+// tree shares toggles without reading parent files.
+const sessionsByKey = new Map<string, LiveSession>();
 
-function parentSessionFile(ctx: ExtensionContext): string | undefined {
+function sessionKeys(sessionManager: EvidenceSessionManager): string[] {
+  return [sessionManager.getSessionFile?.(), sessionManager.getSessionId?.()]
+    .filter((key): key is string => typeof key === "string" && key !== "");
+}
+
+function parentSessionKey(ctx: ExtensionContext): string | undefined {
   // Pi has no agent marker. Fork headers name parents too, but are not workers.
   const agent = "agent" in ctx ? ctx.agent : undefined;
   const isSubagent = typeof agent === "object" && agent !== null &&
@@ -36,11 +51,11 @@ function parentSessionFile(ctx: ExtensionContext): string | undefined {
   return isSubagent ? ctx.sessionManager.getHeader?.()?.parentSession : undefined;
 }
 
-function liveSession(sessionFile: string | undefined): LiveSession | undefined {
-  if (!sessionFile) return undefined;
-  const session = sessionsByFile.get(sessionFile);
+function liveSession(key: string | undefined): LiveSession | undefined {
+  if (!key) return undefined;
+  const session = sessionsByKey.get(key);
   // Session managers can switch files while an old worker is still running.
-  return session?.sessionManager.getSessionFile?.() === sessionFile
+  return session && sessionKeys(session.sessionManager).includes(key)
     ? session
     : undefined;
 }
@@ -50,22 +65,22 @@ export function registerSession(
   ctx: ExtensionContext,
   persistedOverride: boolean | undefined,
 ): SessionRegistration {
-  const sessionFile = ctx.sessionManager.getSessionFile?.();
-  const parentFile = parentSessionFile(ctx);
-  const enabledOverride = liveSession(parentFile)?.enabledOverride ??
-    { value: persistedOverride };
+  const keys = sessionKeys(ctx.sessionManager);
+  const parentKey = parentSessionKey(ctx);
+  const enabledOverride = liveSession(parentKey)?.enabledOverride ??
+    { value: persistedOverride, owner: ctx.sessionManager.getSessionId?.() };
   const session: LiveSession = {
     sessionManager: ctx.sessionManager,
-    parentFile,
+    parentKey,
     enabledOverride,
   };
-  if (sessionFile) sessionsByFile.set(sessionFile, session);
+  for (const key of keys) sessionsByKey.set(key, session);
   return {
     enabledOverride,
     unregister() {
       // A replacement can share our toggle; registration identity owns cleanup.
-      if (sessionFile && sessionsByFile.get(sessionFile) === session) {
-        sessionsByFile.delete(sessionFile);
+      for (const key of keys) {
+        if (sessionsByKey.get(key) === session) sessionsByKey.delete(key);
       }
     },
   };
@@ -86,10 +101,13 @@ function evidenceSnapshot(
 /** Read current evidence without exposing live parent contexts to consumers. */
 export function sessionEvidenceSources(ctx: ExtensionContext): SessionEvidenceSource[] {
   const sources: SessionEvidenceSource[] = [];
-  let parent = liveSession(parentSessionFile(ctx));
-  while (parent) {
+  // Headers are session data; a parent link that loops back must not hang the hook.
+  const visited = new Set<EvidenceSessionManager>([ctx.sessionManager]);
+  let parent = liveSession(parentSessionKey(ctx));
+  while (parent && !visited.has(parent.sessionManager)) {
+    visited.add(parent.sessionManager);
     sources.push(evidenceSnapshot(parent.sessionManager, true));
-    parent = liveSession(parent.parentFile);
+    parent = liveSession(parent.parentKey);
   }
   sources.reverse();
   sources.push(evidenceSnapshot(ctx.sessionManager, false));

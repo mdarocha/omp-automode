@@ -37,7 +37,7 @@ const TRANSIENT_KINDS: Partial<Record<ClassifierErrorKind, true>> = {
 };
 /** Failures that say something about the provider, not the one model. */
 const PROVIDER_KINDS: Partial<Record<ClassifierErrorKind, true>> = {
-  rate_limit: true,
+  "rate-limit": true,
   auth: true,
   timeout: true,
   server: true,
@@ -86,7 +86,7 @@ export class ClassifierCooldowns {
 
   trip(candidate: FallbackCandidate, failure: ClassifierFailure): void {
     const now = this.#now();
-    if (failure.kind === "rate_limit") {
+    if (failure.kind === "rate-limit") {
       const hint = failure.retryAfterMs;
       this.#entries.set(candidate.provider, {
         until: now + Math.min(hint ?? DEFAULT_RATE_LIMIT_COOLDOWN_MS, MAX_COOLDOWN_MS),
@@ -235,7 +235,8 @@ export async function classifyWithFallback<C extends FallbackCandidate>(
       ? Math.min(...known)
       : undefined;
     const reason = unavailableReason(failures, retryIn);
-    const kind = cancelled ? "aborted" : failures.at(-1)?.kind ?? "server";
+    const last = failures.at(-1);
+    const kind = cancelled ? "aborted" : last?.kind ?? "server";
     return {
       decision: "block",
       tier: "none",
@@ -243,6 +244,7 @@ export async function classifyWithFallback<C extends FallbackCandidate>(
       failure: {
         kind,
         message: reason,
+        ...(last?.stage === undefined ? {} : { stage: last.stage }),
         ...(retryIn === undefined ? {} : { retryAfterMs: retryIn }),
       },
       ...(lastReasoning === undefined ? {} : { reasoning: lastReasoning }),
@@ -320,7 +322,7 @@ export async function classifyWithFallback<C extends FallbackCandidate>(
     }
 
     failures.push(failure);
-    retryInMs.push(failure.kind === "rate_limit" ? failure.retryAfterMs : undefined);
+    retryInMs.push(failure.kind === "rate-limit" ? failure.retryAfterMs : undefined);
     if (PROVIDER_KINDS[failure.kind]) {
       failedProviders.add(candidate!.provider);
     }

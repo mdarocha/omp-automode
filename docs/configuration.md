@@ -61,7 +61,7 @@ If a role or model cannot be resolved, the action is blocked. An explicit select
 
 ### Provider failures and fallback
 
-Each classifier failure gets a type: `rate_limit` (HTTP 429 or a rate or quota message), `timeout`, `server` (5xx, overload, dropped connections, and unrecognized provider errors), `auth` (401, 402, 403, missing credentials), `format` (an invalid decision, a truncated or non-`0`/`1` answer, a request the model rejects or cannot fit), and `aborted` (the session cancelled the action).
+Each classifier failure gets a type: `rate-limit` (HTTP 429 or a rate or quota message), `timeout`, `server` (5xx, overload, dropped connections, and unrecognized provider errors), `auth` (401, 402, 403, rejected credentials), `invalid-response` (an invalid decision, a truncated or non-`0`/`1` answer, a request the provider rejects), `context-limit` (an action too large for the model), `no-classifier` (no usable model or credential), and `aborted` (the session cancelled the action). The decision log and `automode_inspect` record these as `errorKind` and `kind`.
 
 - A `timeout` or `server` failure is retried once on the same model after a pause of 250 to 750 ms.
 - Any other failure, or a failed retry, moves to the next model in the role chain. The walk prefers a provider that has not failed yet, tries at most four models, and starts no new attempt once three `classifierTimeoutMs` have passed.
@@ -94,42 +94,7 @@ Higher levels can use all 512 or 1200 stage tokens before they produce visible o
 
 `classifierTimeoutMs` limits each classifier request in milliseconds. The default is 40000, and the minimum is 1000. The fast and detailed stages have separate budgets. Under OMP a request also ends when the decision reaches OMP's `tool_call` handler timeout, as described under provider failures.
 
-If a request stalls or exceeds its budget, pi-automode aborts it. With no fallback models, auto mode fails closed and blocks the action.
-
-### Classifier fallback models
-
-`classifierFallbackModels` is an optional ordered array of `provider/model` strings. The default is `[]`. The developer selects the models; pi-automode does not add an implicit fallback.
-
-For example:
-
-```json
-{
-  "autoMode": {
-    "classifierModel": "primary/model",
-    "classifierFallbackModels": ["backup/model-a", "backup/model-b"]
-  }
-}
-```
-
-Each classification starts with `classifierModel`, or the current session model when that field is absent. Pi-automode tries the fallback entries in order only after an infrastructure failure:
-
-- model resolution failure;
-- unavailable credentials or authentication resolution errors;
-- request errors, provider error or aborted responses, or request timeouts.
-
-Infrastructure failures move directly to the next model. They do not add retries against the failed model. Each fallback starts at the fast stage and uses the same policy and action input.
-
-A valid decision is final. Invalid or truncated output keeps the existing behavior: the fast stage blocks immediately; the detailed stage can retry once, then blocks. Output failures and local context-limit checks do not trigger fallback.
-
-User cancellation or an aborted parent `ctx.signal` stops classification. It does not trigger fallback.
-
-If all models fail, the action remains blocked with the last model's failure reason. No fallback remains selected for the next action.
-
-The timeout applies to each request attempt, not to the complete fallback chain. An unavailable primary model adds latency to every action. Multiple unavailable models can increase the total wait.
-
-The array uses replacement precedence: global, then trusted project-local, then `PI_AUTOMODE_SETTINGS_JSON`. An absent field preserves the lower-source list. An empty array clears it. Shared project `.pi/automode.json` cannot set the list.
-
-`/automode status` shows the primary model, fallback order, last-used model, and failed model attempts with reasons. `automode_inspect status` shows models and failure categories, but omits raw provider errors. Local decision logs include the last-used model and failure reasons even when `classifierIo` is off.
+If a request stalls or exceeds its budget, pi-automode aborts it. Then auto mode fails closed and blocks the action.
 
 `allowInsideWorkingDirectory` adds a deterministic allow tier for the file tools. The default value is `false`. The file tools are `read`, `write`, `edit`, `grep`, `find`, and `ls`.
 
@@ -188,7 +153,6 @@ Example:
 {
   "autoMode": {
     "classifierModel": "provider/model-id",
-    "classifierFallbackModels": [],
     "classifierReasoningLevel": "low",
     "classifyReadOnlyTools": false,
     "fastClassifierMaxTokens": 512,
@@ -202,14 +166,6 @@ Example:
     "readOnlyRoots": [],
     "maxUserTranscriptTokens": 8000,
     "maxToolTranscriptTokens": 4000,
-    "maxUserTranscriptMessages": 30,
-    "maxToolTranscriptCalls": 40,
-    "includeToolResults": true,
-    "maxToolResultTranscriptTokens": 2000,
-    "maxToolResultTranscriptEntries": 10,
-    "includeParentUserMessages": true,
-    "maxParentUserTranscriptTokens": 2000,
-    "maxParentUserTranscriptMessages": 6,
     "environment": [
       "$defaults",
       "Source control: github.example.com/acme-corp and all repos under it",
@@ -235,15 +191,7 @@ Example:
 
 `maxUserTranscriptTokens` covers human instructions, verified ask answers, and delegated assignments, including retained human evidence from live OMP ancestors. `maxToolTranscriptTokens` covers assistant tool-call payloads. Both are approximate content budgets, excluding JSON metadata and escaping overhead, and accept integers of at least 32. They default to 8000 and 4000. Human intent anchors take priority over delegated text. Content is truncated before JSON serialization; the full serialized request still undergoes classifier context-window checks.
 
-`maxUserTranscriptMessages`, `maxToolTranscriptCalls`, and `maxToolResultTranscriptEntries` limit how many of the newest messages, tool calls, and tool results the classifier sees. They default to 30, 40, and 10, and accept integers of at least 1. Per-entry caps apply on top: an entry that exceeds its cap keeps its start and end.
-
-The first user message (the brief), up to eight recent verified `ask` answers, and the latest message are pinned: the count and token budgets never drop them.
-
-`includeToolResults` (default `true`) sends bounded, untrusted excerpts of recent tool results to the classifier. See [What is sent to the classifier](automode-classifier-flow.md#tool-result-excerpts). Set it to `false` when tool output must not reach the classifier provider. Results of `read`, `grep`, `find`, and `ls` are never sent. Shared project configuration cannot set any of these keys.
-
-Under an OMP subagent, `includeParentUserMessages` (default `true`) adds the main session's user messages to the classifier context as a separate `User (main session):` block. `maxParentUserTranscriptTokens` (default 2000, at least 32) and `maxParentUserTranscriptMessages` (default 6, at least 1) bound it. The first message and the newest verified `ask` answers of the main session stay in the block. See [Main-session user messages in subagents](automode-classifier-flow.md#main-session-user-messages-in-subagents). These messages go to the configured classifier provider like the rest of the transcript.
-
-Pi-automode does not support the former `maxTranscriptLines` field. Evidence selection now uses token and message-count budgets instead of line counts.
+Pi-automode does not support the former `maxTranscriptLines` field. Evidence selection now uses token budgets instead of line counts.
 
 ## Read-only Bash and read-only roots
 
@@ -346,7 +294,7 @@ Permission patterns use Pi tool names. Examples include `bash(...)`, `write(...)
 
 Use this tier for a narrow command such as `bash(git status*)`. You can also use it for a side-effect-free extension or MCP tool.
 
-The matcher understands primary arguments for `bash`, `eval` (the cell `code`; see [Eval tool](#eval-tool)), the file tools, and `grep`. For file tools, it uses the resolved `input.path`. For `grep`, it uses `input.pattern`.
+The matcher understands primary arguments for `bash`, `eval` (the cell `code`; see [Eval tool](#eval-tool)), the file tools, and `grep`. For file tools, it uses the resolved `input.path`. A `scheme://` entry matches as typed, so `read(https://docs.example.com/*)` allows one site. For `grep`, it uses `input.pattern`.
 
 For `bash`, pi-automode parses `input.command` with `unbash`. Deny and ask rules inspect each executable command in the Bash syntax tree. This includes pipelines, logical chains, compound commands, substitutions, and literal scripts passed to `bash -c`, `sh -c`, or `eval`. The analysis also follows these literal shell scripts through transparent `command`, `exec`, and `env` dispatch.
 

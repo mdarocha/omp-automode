@@ -37,14 +37,14 @@ Pi-automode stores the log next to the current Pi session file. It inserts `-pi-
 <session-file>-pi-automode.jsonl     →  <dir>/<id>-pi-automode.jsonl
 ```
 
-For example, pi-automode can use `~/.pi/agent/sessions/<slug>/<id>-pi-automode.jsonl`, where `~/.pi/agent` is the default agent directory; `PI_CODING_AGENT_DIR` changes it.
+For example, pi-automode can use `~/.pi/agent/sessions/<slug>/<id>-pi-automode.jsonl`.
 
 If a custom session manager provides an absolute session directory without a session file, pi-automode uses `<sessionDir>/<sessionId>-pi-automode.jsonl`.
 
 Pi in-memory sessions have no session file or session directory. These sessions include `--no-session` and non-persisted subagents. Their logs use this absolute application path:
 
 ```text
-<agent-dir>/extensions/pi-automode/logs/<encoded-session-cwd>/YYYY-MM-DD/<session-id>-pi-automode.jsonl
+~/.pi/agent/extensions/pi-automode/logs/<encoded-session-cwd>/YYYY-MM-DD/<session-id>-pi-automode.jsonl
 ```
 
 Under OMP, the root is `<agentDir>/automode/logs/` instead.
@@ -76,14 +76,13 @@ Pi-automode writes one `decision` entry for each tool-call decision. Each allowe
 | `kind` | enforcement path: `permissions.deny`, `permissions.ask`, `deterministic-hard-deny`, `deterministic-path-deny`, `permissions.allow`, `inside-working-directory`, `url-scheme`, `classifier`, `classifier-unavailable`, `soft-deny-approved`, `soft-deny-remembered`, `read-only`, `read-only-bash`, `read-only-root`, `tool-command`, or `setup`. `automode_inspect` calls log as `read-only`. `tool-command` is a tool that OMP ran as a Bash command after the classifier allowed that Bash call. `soft-deny-approved` is a call that the classifier blocked with tier `soft_deny` and the user then approved; its `reason` is `User approved soft-deny: <classifier reason>`. `soft-deny-remembered` is a soft denial that the user had already approved for the session; its `reason` names the approved scope and the classifier's reason, and no dialog opened. A declined soft denial, including one the user declined earlier in the session, logs as a `classifier` block. |
 | `outcome` | `allow` or `block` |
 | `reason` | the reason string (classifier reason, or the deterministic/permission reason) |
-| `classifierModel` | the configured primary classifier model; absent when the session model is the primary |
-| `classifier` | for classifier-routed decisions: `{ model?, failures }`. `model` is the last model sent a request. Each failure contains `model`, `kind` (`resolution`, `credentials`, or `request`), and `reason`. Present even when `classifierIo` is off. |
+| `classifierModel` | the configured classifier model for a classifier-routed decision |
 | `reasoning` | classifier reasoning mode and requested or effective level. See the examples below. |
 | `durationMs` | milliseconds from the tool call reaching auto mode to this decision. It includes any wait on a `permissions.ask` or soft-denial prompt. |
 | `stage` | what decided: `permissions`, `hard-deny`, `path`, `inside-cwd`, `url-scheme`, `allow`, `read-only` (also the stage of `read-only-bash` and `read-only-root` decisions), `classifier-judge`, `classifier-fast`, or `classifier-detailed`. It is absent for `setup` blocks, `tool-command` allows, and a classifier decision that never reached a model call. For a classifier decision it names the last stage that ran, so `classifier-fast` is a fast allow or a fast-stage failure, and `classifier-judge` is a hybrid judge approval. A `soft-deny-approved` or `soft-deny-remembered` allow names the classifier stage that raised the soft denial. |
 | `agent` | `{ id, name, kind }` of the agent that issued the call. OMP reports it (`kind` is `main` or `sub`). Pi reports no agent, so the field is absent. |
 | `hasUI` | whether the session had an interactive UI. A headless session cannot answer `permissions.ask`. |
-| `errorKind` | present only when the classifier failed closed instead of judging the action: `rate-limit`, `timeout`, `auth`, `server`, `aborted`, `provider`, `invalid-response`, `context-limit`, or `no-classifier`. A normal classifier denial has no `errorKind`. |
+| `errorKind` | present only when the classifier failed closed instead of judging the action: `rate-limit`, `timeout`, `auth`, `server`, `aborted`, `invalid-response`, `context-limit`, or `no-classifier`. A normal classifier denial has no `errorKind`. The error text itself is never logged. |
 | `retryAfterMs` | the wait the provider asked for, parsed from the error's `retry-after-ms` or `retry-after` (seconds) hint. It is present only when the error carried one. |
 
 The five fields after `reasoning` were added later. Readers must treat all of them as optional, because older log lines lack them.
@@ -149,29 +148,25 @@ The entry follows all related classifier-usage `message` entries. It precedes th
 | `durationMs` | total classifier time |
 | `parsed` | the final decision that was acted on (`{ decision, tier, reason }`) |
 
-Each `attempts[]` entry is `{ model?, reasoning?, stage, attempt, response?, parsed?, error?, durationMs }`:
+Each `attempts[]` entry is `{ stage, attempt, response?, parsed?, error?, durationMs }`:
 
-- `model` and `reasoning` — the selected model and its effective reasoning configuration for this request. These fields distinguish attempts across fallback models.
-
-- `stage` — `fast` for the one-token filter or `detailed` for structured review.
+- `stage` — `judge` for the hybrid judge, `fast` for the one-token filter, or `detailed` for structured review.
 - `response` — `{ stopReason, text, toolCalls?, model, timestamp, usage, errorMessage? }`, including provider-reported errors and aborted requests.
 - `response.toolCalls` — each classifier tool name and parsed argument object. This field excludes provider call IDs and hidden reasoning.
 - `parsed` — the decision parsed from the response, or absent after a parse failure.
 - `error` — present after a network or authentication error. In this case, `response` is absent.
 
-The array records both stages, output retries, and requests to fallback models. Attempt numbers restart for each model and stage. Resolution and credential failures have no request entry; they appear in `decision.classifier.failures`. A fast allow has one entry. A review with one successful retry has three entries.
-
-The top-level `model` and `reasoning` describe the last staged classification. If a later fallback cannot resolve its model or credentials, the decision entry records that failure separately.
+The array records both stages, retries, and fail-closed cases. A fast allow has one entry. A review with one successful retry has three entries.
 
 ## Privacy
 
-`prompt.context` contains project instructions and transcript evidence for both classifier stages. For OMP workers, this includes retained human instructions and verified ask answers from live ancestor sessions, not only the worker's own messages. Transcript evidence is newline-delimited JSON with `kind` (`user`, `delegation`, or `tool`) and `content` fields. Human instructions and verified ask answers use `user`; agent-authored assignments use `delegation`. Escaping keeps labels, newlines, and record-like text inside content rather than creating new human records. Content is truncated before serialization; a final `{"kind":"omitted"}` record marks omitted or truncated evidence. This preserves structural provenance, not a deterministic authorization guarantee from model judgment. `prompt.action` contains the separate, untruncated current action. Pi-automode logs the final stage instructions separately.
+`prompt.context` contains project instructions, transcript evidence, and up to 30 paths that the session created, for both classifier stages. For OMP workers, this includes retained human instructions and verified ask answers from live ancestor sessions, not only the worker's own messages. Transcript evidence is newline-delimited JSON with `kind` (`user`, `delegation`, or `tool`) and `content` fields. Human instructions and verified ask answers use `user`; agent-authored assignments use `delegation`. Escaping keeps labels, newlines, and record-like text inside content rather than creating new human records. Content is truncated before serialization; a final `{"kind":"omitted"}` record marks omitted or truncated evidence. This preserves structural provenance, not a deterministic authorization guarantee from model judgment. `prompt.action` contains the separate, untruncated current action. Pi-automode logs the final stage instructions separately.
 
 See [Auto-mode classifier flow → What is sent to the classifier](automode-classifier-flow.md#what-is-sent-to-the-classifier) for the evidence assembly rules.
 
 The log records this payload locally. Pi-automode also sends the same data to the classifier endpoint for each classifier-routed call.
 
-If the primary or a fallback model uses a cloud provider, the payload leaves the machine. Each fallback receives the same policy and action evidence. Enable `classifierIo` only for classifier diagnosis or rule tuning. Leave it off for routine outcome logging.
+If `classifierModel` uses a cloud provider, the payload leaves the machine. Enable `classifierIo` only for classifier diagnosis or rule tuning. Leave it off for routine outcome logging.
 
 ## Sizing
 
@@ -180,4 +175,4 @@ If the primary or a fallback model uses a cloud provider, the payload leaves the
 
 `autoMode.maxUserTranscriptTokens` and `autoMode.maxToolTranscriptTokens` limit transcript content separately. The fields default to approximately 8000 and 4000 tokens, excluding JSON metadata and escaping overhead. The full serialized classifier request still undergoes context-window checks.
 
-Pi-automode excludes assistant prose and the results of `read`, `grep`, `find`, and `ls`. Other tool results are logged as bounded `UntrustedToolResult` excerpts, so the log can contain command output. Set `autoMode.includeToolResults` to `false` to keep it out. Provider cache hits can reduce processed or billed input. The log still records the full classifier payload.
+Pi-automode excludes assistant prose and tool results, except verified answers from OMP's built-in `ask` tool. Provider cache hits can reduce processed or billed input. The log still records the full classifier payload.

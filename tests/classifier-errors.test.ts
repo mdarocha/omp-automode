@@ -19,9 +19,9 @@ const ANTHROPIC_429 =
 
 test("provider errors are typed from status and message", () => {
 	const cases: Array<[string, ClassifierFailure["kind"]]> = [
-		[ANTHROPIC_429, "rate_limit"],
-		["Rate limit exceeded for model", "rate_limit"],
-		["You exceeded your current quota", "rate_limit"],
+		[ANTHROPIC_429, "rate-limit"],
+		["Rate limit exceeded for model", "rate-limit"],
+		["You exceeded your current quota", "rate-limit"],
 		["503 Service Unavailable", "server"],
 		['529 {"type":"error","error":{"type":"overloaded_error"}}', "server"],
 		["HTTP 502 bad gateway", "server"],
@@ -33,9 +33,10 @@ test("provider errors are typed from status and message", () => {
 		['403 {"error":{"message":"Forbidden"}}', "auth"],
 		["402 payment required: billing limit reached", "auth"],
 		["Invalid API key provided", "auth"],
-		["400 Bad Request", "format"],
-		["Unsupported parameter: temperature", "format"],
-		["prompt is too long: 250000 tokens > 200000 maximum context length", "format"],
+		["400 Bad Request", "invalid-response"],
+		["Unsupported parameter: temperature", "invalid-response"],
+		["prompt is too long: 250000 tokens > 200000 maximum context length", "context-limit"],
+		["413 Payload Too Large", "context-limit"],
 		["something nobody has seen before", "server"],
 	];
 	for (const [message, kind] of cases) {
@@ -45,7 +46,7 @@ test("provider errors are typed from status and message", () => {
 
 test("an explicit HTTP status wins over the message text", () => {
 	assert.equal(classifyProviderError("upstream timed out", 504).kind, "server");
-	assert.equal(classifyProviderError("upstream timed out", 429).kind, "rate_limit");
+	assert.equal(classifyProviderError("upstream timed out", 429).kind, "rate-limit");
 	assert.equal(classifyProviderError("denied", 403).kind, "auth");
 });
 
@@ -63,7 +64,7 @@ test("retry-after hints are parsed from OMP messages and response headers", () =
 
 test("thrown errors are typed, and caller cancellation wins", () => {
 	assert.equal(failureFromThrown(new Error("Classifier request timed out after 10 ms."), undefined).kind, "timeout");
-	assert.equal(failureFromThrown(Object.assign(new Error("nope"), { status: 429 }), undefined).kind, "rate_limit");
+	assert.equal(failureFromThrown(Object.assign(new Error("nope"), { status: 429 }), undefined).kind, "rate-limit");
 	assert.equal(failureFromThrown("socket hang up", undefined).kind, "server");
 	const controller = new AbortController();
 	controller.abort(new Error("parent cancelled"));
@@ -85,9 +86,9 @@ function response(stopReason: string, errorMessage?: string): AssistantMessage {
 }
 
 test("non-stop responses are typed by stop reason and error message", () => {
-	assert.equal(failureFromResponse(response("error", ANTHROPIC_429), "m", undefined).kind, "rate_limit");
+	assert.equal(failureFromResponse(response("error", ANTHROPIC_429), "m", undefined).kind, "rate-limit");
 	assert.equal(failureFromResponse(response("error", ""), "returned an error", undefined).kind, "server");
-	assert.equal(failureFromResponse(response("length"), "truncated", undefined).kind, "format");
+	assert.equal(failureFromResponse(response("length"), "truncated", undefined).kind, "invalid-response");
 	assert.equal(failureFromResponse(response("aborted"), "aborted", undefined).kind, "server");
 	const controller = new AbortController();
 	controller.abort();
@@ -103,7 +104,7 @@ test("durations format coarsely", () => {
 });
 
 test("unavailable reasons name the cause and the earliest retry", () => {
-	const rateLimited: ClassifierFailure = { kind: "rate_limit", message: "429" };
+	const rateLimited: ClassifierFailure = { kind: "rate-limit", message: "429" };
 	assert.equal(
 		unavailableReason([rateLimited, rateLimited], 53 * 60_000),
 		"classifier unavailable (rate limited, retry in 53m)",
@@ -117,8 +118,8 @@ test("unavailable reasons name the cause and the earliest retry", () => {
 		"classifier unavailable (authentication failed: No API key found for anthropic)",
 	);
 	assert.equal(
-		unavailableReason([{ kind: "format", message: "Exact tool input cannot fit" }], undefined),
-		"classifier unavailable (invalid response: Exact tool input cannot fit)",
+		unavailableReason([{ kind: "context-limit", message: "Exact tool input cannot fit" }], undefined),
+		"classifier unavailable (context limit: Exact tool input cannot fit)",
 	);
 	assert.equal(unavailableReason([{ kind: "aborted", message: "x" }], undefined), "classifier unavailable (cancelled)");
 	assert.equal(unavailableReason([], undefined), "classifier unavailable (no candidate model)");
@@ -140,7 +141,7 @@ test("classifyInStages attaches a typed failure to provider errors, timeouts, an
 		{ sessionId: "s" },
 	);
 	assert.equal(limited.decision, "block");
-	assert.equal(limited.failure?.kind, "rate_limit");
+	assert.equal(limited.failure?.kind, "rate-limit");
 	assert.equal(limited.failure?.retryAfterMs, 179_208_000);
 
 	const timedOut = await classifyInStages(
@@ -159,7 +160,7 @@ test("classifyInStages attaches a typed failure to provider errors, timeouts, an
 		undefined,
 		{ sessionId: "s" },
 	);
-	assert.equal(garbled.failure?.kind, "format");
+	assert.equal(garbled.failure?.kind, "invalid-response");
 
 	const allowed = await classifyInStages(
 		async () => ({ ...response("stop"), content: [{ type: "text", text: "0" }] }) as AssistantMessage,
@@ -201,5 +202,5 @@ test("classifyWithRetry types thrown errors, cancellation, and exhausted invalid
 		{ systemPrompt: "s", messages: [] },
 		undefined,
 	);
-	assert.equal(invalid.failure?.kind, "format");
+	assert.equal(invalid.failure?.kind, "invalid-response");
 });

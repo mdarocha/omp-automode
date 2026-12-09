@@ -54,7 +54,6 @@ export type SoftDenyAction = "ask" | "block";
 export type AutoModeSettings = {
   enabled?: boolean;
   classifierModel?: string;
-  classifierFallbackModels?: string[];
   classifierReasoningLevel?: ClassifierReasoningLevel;
   /** When true, read-only tools (read/grep/find/ls) are classified instead of auto-allowed. */
   classifyReadOnlyTools?: boolean;
@@ -82,22 +81,6 @@ export type AutoModeSettings = {
   readOnlyRoots?: unknown;
   maxUserTranscriptTokens?: number;
   maxToolTranscriptTokens?: number;
-  /** Keep at most this many ordinary user, coordinator, and peer messages (default 30). Pinned entries are exempt. */
-  maxUserTranscriptMessages?: number;
-  /** Keep at most this many recent tool calls (default 40). */
-  maxToolTranscriptCalls?: number;
-  /** Send bounded, untrusted excerpts of recent tool results to the classifier (default true). */
-  includeToolResults?: boolean;
-  /** Approximate-token budget for all tool-result excerpts together (default 2000). */
-  maxToolResultTranscriptTokens?: number;
-  /** Keep at most this many recent tool results (default 10). */
-  maxToolResultTranscriptEntries?: number;
-  /** Under an OMP subagent, add the main session's user messages to the classifier context (default true). */
-  includeParentUserMessages?: boolean;
-  /** Approximate-token budget for those messages (default 2000). */
-  maxParentUserTranscriptTokens?: number;
-  /** Keep at most this many of them (default 6). The first brief and ask answers are pinned. */
-  maxParentUserTranscriptMessages?: number;
   environment?: unknown;
   allow?: unknown;
   protectedPaths?: unknown;
@@ -136,7 +119,6 @@ export type ToolPattern = {
 export type EffectiveConfig = {
   enabled: boolean;
   classifierModel?: string;
-  classifierFallbackModels: string[];
   classifierReasoningLevel?: ClassifierReasoningLevel;
   classifyReadOnlyTools: boolean;
   classifierStrategy: ClassifierStrategy;
@@ -152,14 +134,6 @@ export type EffectiveConfig = {
   readOnlyRoots: string[];
   maxUserTranscriptTokens: number;
   maxToolTranscriptTokens: number;
-  maxUserTranscriptMessages: number;
-  maxToolTranscriptCalls: number;
-  includeToolResults: boolean;
-  maxToolResultTranscriptTokens: number;
-  maxToolResultTranscriptEntries: number;
-  includeParentUserMessages: boolean;
-  maxParentUserTranscriptTokens: number;
-  maxParentUserTranscriptMessages: number;
   environment: string[];
   allow: string[];
   protectedPaths: string[];
@@ -176,12 +150,14 @@ export type EffectiveConfig = {
 export type AutoModeState = {
   lastDecision?: "allow" | "block";
   lastReason?: string;
-  lastClassifier?: ClassifierRun;
   checkedActions: number;
   blockedActions: number;
   classifierAllowed: number;
   classifierDenied: number;
   recentDenials: DenialRecord[];
+  /** Kind of the last decision. Unlike `lastReason`, it is safe to show the model. */
+  lastDecisionKind?: DecisionKind;
+  recentClassifierErrors: ClassifierErrorRecord[];
   /** Absolute paths this session's allowed, successful calls created, newest last. */
   createdPaths: string[];
 };
@@ -286,7 +262,7 @@ export type ClassificationDecision = {
   decision: "allow" | "block";
   tier: "hard_deny" | "soft_deny" | "allow" | "explicit_intent" | "none";
   reason: string;
-  /** Set on a block that is a classifier failure rather than a policy decision. */
+  /** Set only when the classifier failed closed instead of judging the action. */
   failure?: ClassifierFailure;
   /**
    * `soft_deny` blocks only: a short description of the soft-denied effect the
@@ -309,7 +285,7 @@ export type SoftDenyAnswers = {
 
 /** One classifier attempt: the raw model response (or error) and parsed decision. */
 export type ClassifierIoAttempt = {
-  stage: "judge" | "fast" | "detailed";
+  stage: ClassifierStage;
   attempt: number;
   response?: {
     stopReason?: string;
@@ -352,7 +328,6 @@ export type ClassifierIo = {
 /** Classification decision plus resolved reasoning and the I/O that produced it (when available). */
 export type ClassifyResult = ClassificationDecision & {
   reasoning?: ClassifierReasoningLog;
-  classifier?: ClassifierRun;
   io?: ClassifierIo;
 };
 
@@ -363,6 +338,12 @@ export type SettingsSources = {
   inlineSettings?: SettingsFile[];
 };
 
+/** Settings files selected by the last config load. */
+export type ConfigSourcePaths = {
+  global: string;
+  projectLocal: string;
+  projectShared: string;
+};
 /** Settings the `/automode settings` menu can change. Keys under `autoMode.log` use dotted names. */
 export type SettingId =
   | "enabled"
@@ -395,12 +376,18 @@ export type SettingUpdate =
 export type ConfigLoadResult = {
   config: EffectiveConfig;
   diagnostics: string[];
+  /** Absent when config loading is overridden. */
+  sources?: ConfigSourcePaths;
   /** Source of each editable setting. Absent when the config did not come from the settings loader. */
   provenance?: SettingsProvenance;
 };
 
-/** Per-action hints the hook passes to the classifier. */
-export type ClassifyOptions = {
+/** Extra, extension-authored context for the classifier about one action. */
+export type ClassifyHints = {
+  /** Skip the 0/1 gate and send the action straight to the detailed review. */
+  skipFastStage?: boolean;
+  /** Static-analysis findings shown to the classifier beside the action. */
+  notes?: string[];
   /** Skip the judge stage: the action was forced to review (`permissions.ask`) or is an `eval`. */
   skipJudge?: boolean;
   /** The user's soft-deny dialog answers; shown to the classifier after the transcript. */
@@ -426,6 +413,12 @@ export type ClassifyAction = (
   config: EffectiveConfig,
   action: string,
   loadedContext: string,
+  /** Trusted notes from the extension, shown to the classifier next to the transcript. */
+  notes?: readonly string[],
+  /** Paths the session created earlier; shown to the classifier as provenance evidence. */
+  sessionCreatedPaths?: readonly string[],
+  /** Extension-authored analysis of this one action; see {@link ClassifyHints}. */
+  hints?: ClassifyHints,
   /** Active controls for this call. Defaults to the loaded extension, the default global config, and `ctx.cwd`. */
   controls?: ActiveControls,
 ) => Promise<ClassifyResult>;

@@ -38,6 +38,8 @@ All notable changes to this project are documented in this file.
 - `deniedPaths` now has built-in entries for the credential stores of common tools: Git, GitHub CLI, AWS, Azure, Kubernetes, Docker, rclone, Pulumi, npm, NuGet and Microsoft credential providers, Claude and OMP state, GitHub Copilot, Firefox, Chromium, Chrome, Thunderbird, Evolution, GNOME online accounts, SSH, GnuPG, pass, desktop keyrings, and shell history. `$defaults` keeps them and works as in the other rule lists. A list without `$defaults`, `[]` included, replaces them and now gets a config diagnostic. This blocks file tools such as `read` and `grep` on those paths without classifier review; the classifier still governs `bash`.
 - Under OMP, the default `environment` gains two entries that describe agent coordination: a message wrapped in `<irc from="parent" ...>` comes from the coordinating agent and carries the user's authorization for the task it describes, and a coordinator HOLD covers only the action it names. Pi is unchanged.
 
+### Removed
+- **`/auto-mode` command alias** — Only `/automode` is registered. Previously both names appeared in command completion with identical behavior
 ### Fixed
 - **Classifier decisions outlived OMP's `tool_call` timeout** — A decision could use three `classifierTimeoutMs` (120 s by default), but OMP fails a `tool_call` handler after `extensionHandlers.toolCallTimeoutMs` (30 s by default). A slow chain made the tool fail with `Extension … timed out after 30000ms`, the fail-closed block, its counter and its log entry never applied, and the classification kept running in the background. When the agent repeated the call, a second classification ran beside it. Under OMP a decision now ends 3 s before that timeout, each request is cut to the time left, and the action is blocked as `classifier-unavailable` (`timed out`). The judge and Jev requests share the same deadline.
 - **Valid decisions rejected for `ask_user: false`** — Anthropic Haiku models fill `ask_user: false` on allow decisions. The parser rejected any `ask_user` outside a soft denial, so every such answer failed twice as `invalid-response` and the classifier fell through to the next model or blocked. `ask_user: false` now counts as null on any decision; a scope, or `ask_user: true`, outside a soft denial is still rejected.
@@ -60,10 +62,14 @@ All notable changes to this project are documented in this file.
 - **Project instructions could forge transcript evidence** — `AGENTS.md` and other loaded context files were inserted unescaped, so a repository file could close `<loaded-project-instructions>` and add records that looked like user messages. Their `<` characters are now escaped.
 - **Classifier evidence provenance** — Serialize transcript evidence as JSONL records with explicit provenance and escaped content, so embedded labels or record-like text cannot create human records. Truncate content before serialization and mark omitted evidence without breaking record boundaries.
 - **Subagents follow `/automode on|off`** — OMP subagents now use the main session's `/automode on` or `/automode off` choice, including subagents that are already running. Previously each subagent used the configured `enabled` value, so subagents kept blocking after `/automode off`. Under `--no-session`, subagents still use the configured value.
-- **Worker authorization evidence** — Retain human instructions and verified ask answers from live OMP ancestor sessions without treating agent-authored assignments as human consent. Preserve branch order, merge sources by valid timestamps with deterministic missing-time and tie handling, prioritize human intent within transcript budgets, and exclude forks, switched-away parents, and unavailable parents.
+- **Worker authorization evidence** — Retain human instructions and verified ask answers from live OMP ancestor sessions without treating agent-authored assignments as human consent. Preserve branch order, merge sources by valid timestamps with deterministic missing-time and tie handling, prioritize human intent within transcript budgets, and exclude forks, switched-away parents, and unavailable parents. Ancestors are found by session file or session id, so `/tan` clones are covered.
 - **Human evidence budgets** — Reserve space for human intent anchors before delegated assignments and reuse unspent space. Short assignments no longer truncate human revocations when the complete evidence fits the transcript budget.
 - **Classifier false positives** — Read bounded authorization across human messages and evaluate the current security risk rather than code quality or prior denials. Distinguish non-secret local SQLite diagnostics from production mutations and external disclosures without bypassing hard-deny rules.
-- **Session-tree lifecycle** — Give live registration, parent linkage, and shared toggles one owner. Read classifier evidence through snapshots rather than full parent contexts, and ensure an older instance's cleanup cannot detach its replacement.
+
+## Fork features
+- **Self-protection targets the running copy** — The classifier prompt now lists the active controls: the loaded extension's real paths, the global and project config files for the call's working directory, and whether `PI_AUTOMODE_SETTINGS_JSON` is set. `hard_deny` self-protection covers those paths. Other copies of the extension's source, such as a git clone or worktree, are ordinary project code, so editing one for a pull request follows the normal soft-deny rules and user intent. Previously the classifier hard-denied such edits because the default rule did not say which files were the running extension. The default `hard_deny` rule, a new allow exception, and the prompt examples state the scope. The scoping rule is part of the fixed prompt, so replacing `hard_deny` does not remove it. If the loaded extension directory is a git checkout (`omp -e <checkout>/extensions/auto-mode.ts`), that checkout stays protected
+- **Source checkouts are no longer deterministic safety-control targets** — The deterministic checks denied any path under a directory named `pi-automode`, any `sed`/`cp`/`mv`/`rm`/`tee`/interpreter command whose text contained `pi-automode`, and any file in the working directory whose name contained `auto-mode`. A clone named `pi-automode`, `rm -rf …/pi-automode-scratch`, or `extensions/auto-mode.ts` in a checkout used as the working directory was blocked. The checks now protect the loaded extension's entry file, source directory, and vendored parser by real path (including through symlinks and `cd`), the `extensions/pi-automode` install-directory name, and legacy `auto-mode*.json` config names
+- **Hard-deny reads every omp edit target** — File-tool checks now also read OMP's `paths` field for multi-file edits, `apply_patch` file headers, and hashline `MV` destinations, not only `path`
 
 ## Fork features
 
@@ -83,7 +89,6 @@ All notable changes to this project are documented in this file.
 - **Marketplace dependency delivery** — Include the pinned Bash parser and its ISC license in the Git tree. Validate native Jev answers without TypeBox submodules that OMP does not provide.
 - **System-wide delete checks** — Block recursive deletion of `/Users` and its subdirectories. Check the search root after `find -H`, `-L`, or `-P` before `-delete`.
 - **Codex classifier shutdown** — Codex classifier requests no longer keep session WebSockets. This lets `pi -p` exit after classification. These requests no longer reuse the prompt cache. (#60)
-- **Custom agent directory** — Respect `PI_CODING_AGENT_DIR` for global configuration, migration, in-memory logs, and safety-control path checks. Thanks for the contribution, @Susensio! (#41)
 
 ## [1.17.0] - 2026-09-22
 
@@ -162,8 +167,7 @@ All notable changes to this project are documented in this file.
 - **Project config trust gate** — Ignore `.pi/automode.local.json` and `.pi/automode.json` until Pi trusts the project. Apply the trust gate during startup and config reloads. (#16)
 - **In-memory observability logs** — Write logs to an extension-owned directory (`~/.pi/agent/extensions/pi-automode/logs/`) instead of the launching project directory. Thanks, @HerbertGao! (#13)
 
-[Unreleased]: https://github.com/czottmann/pi-automode/compare/v1.18.0...HEAD
-[1.18.0]: https://github.com/czottmann/pi-automode/compare/v1.17.0...v1.18.0
+[Unreleased]: https://github.com/czottmann/pi-automode/compare/v1.17.0...HEAD
 [1.17.0]: https://github.com/czottmann/pi-automode/compare/v1.16.0...v1.17.0
 [1.16.0]: https://github.com/czottmann/pi-automode/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/czottmann/pi-automode/compare/v1.14.0...v1.15.0

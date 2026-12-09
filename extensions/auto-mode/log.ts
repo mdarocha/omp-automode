@@ -1,10 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type {
   ClassifierIo,
-  ClassifierRun,
   ClassifierIoAttempt,
   ClassifierReasoningLog,
   AgentIdentity,
@@ -16,6 +15,7 @@ import type {
 } from "./types.ts";
 
 const CLASSIFIER_STAGE_BY_MODEL_STAGE: Record<ClassifierStage, DecisionStage> = {
+  judge: "classifier-judge",
   fast: "classifier-fast",
   detailed: "classifier-detailed",
 };
@@ -65,7 +65,6 @@ export type DecisionLogEntry = {
   outcome: "allow" | "block";
   reason: string;
   classifierModel?: string;
-  classifier?: ClassifierRun;
   reasoning: ClassifierReasoningLog;
   /** Time from tool-call receipt to this decision, including any wait on a user prompt. */
   durationMs?: number;
@@ -129,9 +128,10 @@ export type LoggerOptions = {
   now?: Date;
 };
 
-export function defaultAutomodeLogRoot(): string {
-  return join(getAgentDir(), "extensions/pi-automode/logs");
-}
+export const DEFAULT_AUTOMODE_LOG_ROOT = join(
+  homedir(),
+  ".pi/agent/extensions/pi-automode/logs",
+);
 
 const VALID_SESSION_ID =
   /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
@@ -162,7 +162,7 @@ export function resolveLogPath(
   sessionDir: string,
   sessionId: string,
   sessionCwd = process.cwd(),
-  logRoot?: string,
+  logRoot = DEFAULT_AUTOMODE_LOG_ROOT,
   now = new Date(),
 ): string {
   if (sessionFile) {
@@ -181,9 +181,9 @@ export function resolveLogPath(
     resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")
   }--`;
   const dateDir = now.toISOString().slice(0, 10);
-  const resolvedLogRoot = logRoot && isAbsolute(logRoot)
+  const resolvedLogRoot = isAbsolute(logRoot)
     ? logRoot
-    : defaultAutomodeLogRoot();
+    : DEFAULT_AUTOMODE_LOG_ROOT;
   return join(
     resolvedLogRoot,
     projectDir,

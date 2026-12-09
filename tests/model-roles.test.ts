@@ -187,7 +187,7 @@ test("the classifier fails closed with the reason when a role resolves to no usa
 		const noModel = await defaultClassifyAction(ctx as never, baseConfig({ classifierModel: "@tiny" }), "{}", "");
 		assert.equal(noModel.decision, "block");
 		assert.match(noModel.reason, /@tiny resolves to no available model/);
-		assert.equal(noModel.failure?.kind, "auth");
+		assert.equal(noModel.failure?.kind, "no-classifier");
 	});
 });
 

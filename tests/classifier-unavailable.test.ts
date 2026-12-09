@@ -90,7 +90,7 @@ test("a rate-limited first provider falls back to the next chain candidate, and 
 			assert.deepEqual(
 				result.io?.attempts.map(({ model: served, errorKind, retryAfterMs }) => ({ served, errorKind, retryAfterMs })),
 				[
-					{ served: "anthropic/haiku", errorKind: "rate_limit", retryAfterMs: 3_200_000 },
+					{ served: "anthropic/haiku", errorKind: "rate-limit", retryAfterMs: 3_200_000 },
 					{ served: "github-copilot/haiku", errorKind: undefined, retryAfterMs: undefined },
 				],
 			);
@@ -117,7 +117,7 @@ test("when every candidate is rate limited the result is a distinct, typed unava
 			const result = await defaultClassifyAction(ctx, CONFIG, CLASSIFIER_ACTION, "");
 			assert.equal(result.decision, "block");
 			assert.equal(result.reason, "classifier unavailable (rate limited, retry in 53m)");
-			assert.equal(result.failure?.kind, "rate_limit");
+			assert.equal(result.failure?.kind, "rate-limit");
 			assert.deepEqual(calls, ["anthropic/haiku", "github-copilot/haiku"]);
 
 			const again = await defaultClassifyAction(ctx, CONFIG, CLASSIFIER_ACTION, "");
@@ -189,7 +189,7 @@ test("a policy block from the classifier is a decision, not a failure, and is no
 	);
 });
 
-function hookDecision(failure?: { kind: "rate_limit"; message: string }) {
+function hookDecision(failure?: { kind: "rate-limit"; message: string }) {
 	return async () => ({
 		decision: "block" as const,
 		tier: "none" as const,
@@ -199,7 +199,7 @@ function hookDecision(failure?: { kind: "rate_limit"; message: string }) {
 }
 
 test("the tool hook reports an unavailable classifier as its own kind, not a policy denial", async () => {
-	const hook = await setupHookTest({ classifier: hookDecision({ kind: "rate_limit", message: "429" }) });
+	const hook = await setupHookTest({ classifier: hookDecision({ kind: "rate-limit", message: "429" }) });
 	const result = await hook.emit("tool_call", { toolName: "bash", input: { command: "npm publish" } }, hook.ctx) as { block?: boolean; reason?: string };
 	assert.equal(result.block, true);
 	assert.match(result.reason ?? "", /classifier unavailable \(rate limited, retry in 53m\)/);

@@ -117,10 +117,14 @@ export function createFakePi() {
 		commands,
 		tools,
 		async emit(event: string, payload: any, ctx: any) {
+			// Like OMP, a later handler that returns nothing keeps the result an
+			// earlier one produced, such as a revised tool input.
 			let lastResult: unknown;
 			for (const handler of handlers.get(event) ?? []) {
-				lastResult = await handler(payload, ctx);
-				if ((lastResult as { block?: boolean } | undefined)?.block) return lastResult;
+				const result = await handler(payload, ctx);
+				if (result === undefined) continue;
+				lastResult = result;
+				if ((result as { block?: boolean }).block) return result;
 			}
 			return lastResult;
 		},
@@ -201,7 +205,6 @@ export type FakeCtx = ReturnType<typeof createFakeCtx>;
 export function baseConfig(overrides: Partial<EffectiveConfig> = {}): EffectiveConfig {
 	return {
 		enabled: true,
-		classifierFallbackModels: [],
 		classifyReadOnlyTools: false,
 		classifierStrategy: "staged",
 		judgeConfidence: 0.9,
@@ -216,14 +219,6 @@ export function baseConfig(overrides: Partial<EffectiveConfig> = {}): EffectiveC
 		classifierTimeoutMs: 20_000,
 		maxUserTranscriptTokens: 4000,
 		maxToolTranscriptTokens: 4000,
-		maxUserTranscriptMessages: 30,
-		maxToolTranscriptCalls: 40,
-		includeToolResults: true,
-		maxToolResultTranscriptTokens: 2000,
-		maxToolResultTranscriptEntries: 10,
-		includeParentUserMessages: true,
-		maxParentUserTranscriptTokens: 2000,
-		maxParentUserTranscriptMessages: 6,
 		environment: [],
 		allow: [],
 		protectedPaths: [...DEFAULT_PROTECTED_PATHS],
@@ -244,6 +239,7 @@ export function baseState(overrides: Partial<AutoModeState> = {}): AutoModeState
 		classifierAllowed: 0,
 		classifierDenied: 0,
 		recentDenials: [],
+		recentClassifierErrors: [],
 		createdPaths: [],
 		...overrides,
 	};
@@ -261,7 +257,7 @@ export async function setupHookTest(options: {
 	const classifier = options.classifier ?? (async () => ({ decision: "allow", tier: "none", reason: "test allow" }));
 	createPiAutomode({
 		loadConfig: () => options.config ?? baseConfig(),
-		classifyAction: async (_ctx, _config, _action, _loadedContext, hints) => {
+		classifyAction: async (_ctx, _config, _action, _loadedContext, _notes, _createdPaths, hints) => {
 			classifierHints.push(hints);
 			classifierCalls += 1;
 			return classifier();

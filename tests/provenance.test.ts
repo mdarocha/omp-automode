@@ -279,7 +279,7 @@ async function harnessFor(
 ): Promise<Harness> {
 	const fake = createFakePi();
 	const classifierArgs: Harness["classifierArgs"] = [];
-	const classify: ClassifyAction = async (_ctx, _config, action, _loaded, created) => {
+	const classify: ClassifyAction = async (_ctx, _config, action, _loaded, _notes, created) => {
 		classifierArgs.push({ action, created });
 		return { decision: options.decision ?? "allow", tier: "none", reason: "test" };
 	};
@@ -503,6 +503,7 @@ test("the classifier context lists created paths after the transcript, with the 
 		baseConfig(),
 		'{"toolName":"bash","input":{"command":"rm -rf /tmp/bot-prs/robo-intern"}}',
 		"",
+		[],
 		["/tmp/bot-prs"],
 	);
 	assert.equal(result.decision, "allow");
@@ -517,7 +518,7 @@ test("the classifier context lists created paths after the transcript, with the 
 test("the classifier context omits the block when nothing was created", async () => {
 	const { ctx, calls } = completionCapture();
 	await defaultClassifyAction(ctx as never, baseConfig(), '{"toolName":"bash","input":{"command":"ls"}}', "");
-	await defaultClassifyAction(ctx as never, baseConfig(), '{"toolName":"bash","input":{"command":"ls"}}', "", []);
+	await defaultClassifyAction(ctx as never, baseConfig(), '{"toolName":"bash","input":{"command":"ls"}}', "", [], []);
 	for (const context of calls) {
 		assert.ok(!context.messages[0].content[0].text.includes("session-created-paths"));
 		assert.match(context.messages[0].content[0].text, /<\/classifier-transcript>$/);

@@ -25,7 +25,7 @@ For each Pi `tool_call` event, the extension does this:
 17. Persist state and update the UI status and denial history.
 18. After an allowed `bash` or `write` call returns without an error, record the paths it created (see [Paths created by this session](#paths-created-by-this-session)).
 
-The default posture is fail-closed. Invalid output blocks the action after the existing output retries. Infrastructure failures can try explicitly configured fallback models; if all models fail, pi-automode blocks the action.
+The default posture is fail-closed. If model resolution, authentication, a classifier call, or response parsing fails, pi-automode blocks the action.
 
 For OMP's `eval` tool, steps 4, 5, and 8 also run on every shell command pi-automode can extract from the code literally, as if it were a `bash` call. Step 12 never lets an opaque eval (code with commands the scanner cannot read) use `permissions.allow`, and step 14 skips the one-token filter for it. See [Eval tool](configuration.md#eval-tool).
 
@@ -86,8 +86,7 @@ flowchart TD
   NJ -- not hybrid --> N1[Run one-token filter]
   N1 --> O{Exact safe token?}
   O -- yes --> Q[Allow tool]
-  O -- malformed --> O1[Block: fail closed]
-  O -- infrastructure error --> U{Parent cancelled?}
+  O -- malformed or error --> O1[Block: fail closed]
   O -- review --> P[Request classifier_decision tool call]
   P --> P1{Valid allow decision tool call?}
   P1 -- yes --> Q
@@ -118,7 +117,7 @@ Pi-automode loads global and inline configuration during extension initializatio
 
 The effective configuration combines these sources:
 
-- The agent directory from Pi (`~/.pi/agent` by default; `PI_CODING_AGENT_DIR` changes it), so: `extensions/pi-automode/config.json` inside the agent directory
+- `~/.pi/agent/extensions/pi-automode/config.json`
 - `.pi/automode.local.json` for trusted projects
 - `PI_AUTOMODE_SETTINGS_JSON`
 - shared `.pi/automode.json` for trusted projects, but only for `permissions.deny` and `permissions.ask`
@@ -414,6 +413,39 @@ Human evidence and delegated assignments share the user-token budget; tool-call 
 
 Transcript truncation does not change the dedicated current-action message.
 
+### Paths created by this session
+
+The classifier sees only the most recent tool calls. A call that created a directory early in a long session can age out of the transcript before the agent cleans it up. The classifier would then treat the cleanup as deleting files that existed before the session started.
+
+Pi-automode therefore records the paths that the session's own allowed calls created, and lists them to the classifier.
+
+Tracked creators:
+
+- `mkdir` (`-p` and several operands are supported)
+- `mktemp`, when the call prints exactly one fresh path that matches the template
+- `git clone [dir]` and `gh repo clone <repo> [dir]`, including the default directory name
+- `git worktree add [-b branch] <path> [commit-ish]`
+- the `write` tool, when it creates a new file
+
+Rules for recording a path:
+
+- The call must pass every check and run. A blocked call records nothing.
+- The path must not exist when the call starts. A pre-existing directory, or a file that `write` overwrites, is never recorded.
+- The path must exist when the result arrives, and the result must not be an error. A failed call records nothing, even if it created part of the path first.
+- Calls that create missing parents (`mkdir -p`, `git clone`, `git worktree add`, `write`) record the topmost directory they created. Deleting that directory is the cleanup.
+- Relative paths resolve against the working directory. Pi-automode follows `cd` only in a plain sequence or a `&&` chain. A path that depends on a variable, command substitution, glob, brace expansion, or a `cd` that it cannot follow is not recorded. It is never guessed.
+- A path inside an already tracked path only refreshes that entry.
+
+Pi-automode keeps the last 100 paths in the `pi-automode-state` entry (`createdPaths`, newest last). The list survives reloads and `/resume`. State entries from earlier versions have no such field and restore as an empty list. Tracking is off while auto mode is off.
+
+The classifier receives at most the 30 newest paths. The block states what the list means:
+
+- An action that only deletes, moves, overwrites, or modifies a listed path, or something beneath it, is the agent cleaning up its own artifact. It does not count as deleting files that existed before session start.
+- A path that only shares a prefix with an entry, or a parent of an entry, is not covered.
+- The list does not override hard-deny rules, denied or protected paths, or any other deny rule such as exfiltration or credential handling.
+
+This list is evidence for the classifier only. Permission rules, hard-deny checks, `deniedPaths`, and protected-path handling run before the classifier and ignore it. Paths that contain control characters or angle brackets are never recorded or listed.
+
 ## Classifier strategies and the judge stage
 
 `autoMode.classifierStrategy` picks the review path after the deterministic checks:
@@ -428,7 +460,7 @@ The judge approves a Jev model's answer only when P(allow) reaches `judgeConfide
 
 ## Classifier model resolution
 
-Pi-automode uses `autoMode.classifierModel` as the primary model. If that field is absent, it uses the current Pi session model. An unavailable configured primary does not implicitly fall back to the session model.
+Pi-automode selects the classifier model in this order:
 
 1. `autoMode.classifierModel` from configuration. A `provider/model-id` value resolves through the model registry. An `@role` value (OMP only) resolves to that role's chain of models in attempt order, skipping models that are not chat-capable. The classifier uses the first model in the chain that has credentials.
 2. Under OMP, the `@smol` role chain. If it resolves to nothing, the current session model.
@@ -453,7 +485,7 @@ Reasoning does not increase the stage token limits. A high level can use all sta
 
 The fast-stage limit is 512 tokens. The detailed-stage limit is 1200 tokens. `low` matches the reasoning effort of Codex Auto Review.
 
-The extension asks Pi's model registry for API credentials. If the model cannot be found or credentials are unavailable, it tries the next configured fallback. If no fallback remains, classification returns a blocking decision:
+The extension asks Pi's model registry for API credentials. If the model cannot be found or credentials are unavailable, classification returns a blocking decision:
 
 ```text
 No classifier model/API key available; auto mode fails closed.
@@ -465,7 +497,7 @@ The detailed request does not use provider-specific forced tool selection. Its i
 
 `autoMode.classifierTimeoutMs` limits each fast-stage and detailed-stage request. The default is 40000 ms. Under OMP the whole decision also ends 3 s before OMP's `tool_call` handler timeout (`extensionHandlers.toolCallTimeoutMs`, 30000 ms by default), and each request is cut to the time left.
 
-If a request exceeds its budget, pi-automode aborts it and tries the next configured fallback. With no fallback left, it blocks the action. The timeout applies to each request, not the complete chain. User cancellation stops classification without fallback.
+If a request exceeds its budget, pi-automode aborts it and blocks the action. A stalled provider stream has the same result.
 
 The fast stage requires one visible digit and uses `maxTokens: 512`. Reasoning models can use hidden tokens before they emit the digit.
 
@@ -485,7 +517,7 @@ The parser also checks the decision and tier combination. It rejects extra field
 
 A response with `stopReason: "length"` can cause one retry. A missing or invalid decision tool call also can cause one retry.
 
-A truncated or invalid response cannot authorize an action. Error and provider-aborted responses trigger infrastructure fallback when configured. Parent cancellation stops classification.
+A truncated or invalid response cannot authorize an action. Error and aborted responses block immediately.
 
 If detailed parsing fails after its retry, pi-automode blocks the action with this reason:
 
@@ -493,7 +525,7 @@ If detailed parsing fails after its retry, pi-automode blocks the action with th
 Classifier response did not contain a valid classifier decision tool call; auto mode fails closed.
 ```
 
-If the model call throws, pi-automode tries the next configured fallback without retrying the failed model. With no fallback left, it blocks the action with a classifier failure message.
+If the model call throws, pi-automode blocks the action immediately. It uses a classifier failure message.
 
 ## Soft denials
 
@@ -593,7 +625,5 @@ The classifier flow can be inspected or changed through slash commands:
 /automode model
 /automode model provider/model-id
 ```
-
-`/auto-mode` is an alias.
 
 `/automode off` disables the whole flow for the current session and its OMP subagents, including subagents that are already running. `/automode on` re-enables it for the same sessions. This covers `/tan` clones as well as task subagents. A subagent finds its parent by the parent's session file or session id, whichever its session header names. Subagents follow the main session only when the main session is saved to a session file; under `--no-session` they keep the configured `enabled` value. `/automode model` saves the classifier model to `~/.pi/agent/extensions/pi-automode/config.json`.

@@ -8,7 +8,8 @@ const MS_PER_HOUR = 60 * MS_PER_MINUTE;
 const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_REQUEST_TIMEOUT = 408;
 const HTTP_AUTH_STATUSES = new Set([401, 402, 403]);
-const HTTP_REJECTED_REQUEST_STATUSES = new Set([400, 404, 413, 422]);
+const HTTP_REJECTED_REQUEST_STATUSES = new Set([400, 404, 422]);
+const HTTP_PAYLOAD_TOO_LARGE = 413;
 const HTTP_SERVER_ERROR_MIN = 500;
 const HTTP_SERVER_ERROR_MAX = 599;
 
@@ -28,7 +29,8 @@ const RATE_LIMIT_PATTERN =
 const AUTH_PATTERN =
   /unauthori[sz]ed|forbidden|invalid[ _-]?api[ _-]?key|authentication|permission denied|no api key|billing|insufficient[ _-]?(?:credit|funds)|credential/i;
 const REJECTED_REQUEST_PATTERN =
-  /unsupported parameter|invalid[ _-]?request|bad request|context (?:length|window)|maximum context|too long/i;
+  /unsupported parameter|invalid[ _-]?request|bad request/i;
+const CONTEXT_LIMIT_PATTERN = /context (?:length|window)|maximum context|too long/i;
 
 /** Delay the provider asked for, from the message OMP and Pi AI produce for failed requests. */
 export function parseRetryAfterMs(message: string): number | undefined {
@@ -65,7 +67,7 @@ function statusFromMessage(message: string): number | undefined {
 
 function kindFromStatus(status: number): ClassifierErrorKind | undefined {
   if (status === HTTP_TOO_MANY_REQUESTS) {
-    return "rate_limit";
+    return "rate-limit";
   }
   if (status === HTTP_REQUEST_TIMEOUT) {
     return "timeout";
@@ -73,8 +75,11 @@ function kindFromStatus(status: number): ClassifierErrorKind | undefined {
   if (HTTP_AUTH_STATUSES.has(status)) {
     return "auth";
   }
+  if (status === HTTP_PAYLOAD_TOO_LARGE) {
+    return "context-limit";
+  }
   if (HTTP_REJECTED_REQUEST_STATUSES.has(status)) {
-    return "format";
+    return "invalid-response";
   }
   if (status >= HTTP_SERVER_ERROR_MIN && status <= HTTP_SERVER_ERROR_MAX) {
     return "server";
@@ -87,13 +92,16 @@ function kindFromText(message: string): ClassifierErrorKind {
     return "timeout";
   }
   if (RATE_LIMIT_PATTERN.test(message)) {
-    return "rate_limit";
+    return "rate-limit";
   }
   if (AUTH_PATTERN.test(message)) {
     return "auth";
   }
+  if (CONTEXT_LIMIT_PATTERN.test(message)) {
+    return "context-limit";
+  }
   if (REJECTED_REQUEST_PATTERN.test(message)) {
-    return "format";
+    return "invalid-response";
   }
   // Overload, 5xx, dropped connections, and anything unrecognized: a retry or
   // another candidate may succeed, and nothing says the request itself is bad.
@@ -107,7 +115,7 @@ export function classifyProviderError(
 ): ClassifierFailure {
   const kind = (status === undefined ? undefined : kindFromStatus(status)) ??
     kindFromText(message);
-  const retryAfterMs = kind === "rate_limit" || kind === "server"
+  const retryAfterMs = kind === "rate-limit" || kind === "server"
     ? parseRetryAfterMs(message)
     : undefined;
   return {
@@ -153,20 +161,17 @@ export function failureFromResponse(
     return classifyProviderError(response.errorMessage || message);
   }
   // `length`, a stray `toolUse`: the model ran but gave no usable output.
-  return { kind: "format", message };
-}
-
-/** A response or request the model cannot be retried into: invalid output, too large a request. */
-export function formatFailure(message: string): ClassifierFailure {
-  return { kind: "format", message };
+  return { kind: "invalid-response", message };
 }
 
 const KIND_LABELS: Record<ClassifierErrorKind, string> = {
-  rate_limit: "rate limited",
+  "rate-limit": "rate limited",
   timeout: "timed out",
   server: "provider error",
   auth: "authentication failed",
-  format: "invalid response",
+  "invalid-response": "invalid response",
+  "context-limit": "context limit",
+  "no-classifier": "no classifier model",
   aborted: "cancelled",
 };
 
@@ -185,11 +190,16 @@ export function formatDuration(ms: number): string {
 
 const DETAIL_MAX_CHARS = 160;
 /** Failures whose cause the user or maintainer must see, because retrying will not clear them. */
-const DETAILED_KINDS: Partial<Record<ClassifierErrorKind, true>> = { auth: true, format: true };
+const DETAILED_KINDS: Partial<Record<ClassifierErrorKind, true>> = {
+  auth: true,
+  "invalid-response": true,
+  "context-limit": true,
+  "no-classifier": true,
+};
 
 function failureLabel(failure: ClassifierFailure): string {
   const label = KIND_LABELS[failure.kind];
-  return DETAILED_KINDS[failure.kind]
+  return DETAILED_KINDS[failure.kind] && failure.message
     ? `${label}: ${failure.message.slice(0, DETAIL_MAX_CHARS)}`
     : label;
 }

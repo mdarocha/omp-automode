@@ -8,7 +8,7 @@ import {
   type BashCommandAnalysis,
   type EffectiveCommand,
 } from "./bash.ts";
-import { CONFIG_DIR_NAME, HOME } from "./constants.ts";
+import { HOME } from "./constants.ts";
 import {
   isProfileOrAuthorizedKeysPath,
   isSafetyControlPath,
@@ -465,7 +465,7 @@ const SAFETY_CONTROL_READERS: Record<string, true> = {
 
 /** Config and install-directory names that mark safety controls in command text. */
 const SAFETY_CONTROL_TEXT =
-  /\.pi\/automode|\.pi\/extensions|extensions\/pi-automode|auto-mode\.json/i;
+  /\.(?:pi|omp)\/automode|\.(?:pi|omp)\/extensions|\.omp\/agent\/(?:automode|extensions)|extensions\/pi-automode|auto-mode\.json/i;
 
 /** Whether a command names a safety-control path in its text (code strings included) or operands. */
 function touchesSafetyControl(
@@ -534,7 +534,6 @@ function segmentHardDeny(
   if (!name) return undefined;
   const args = command.args;
   const lowerArgs = args.map((arg) => arg.toLowerCase());
-  const raw = segment.raw.toLowerCase();
 
   if (
     ["curl", "wget"].includes(name) &&

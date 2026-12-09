@@ -4,7 +4,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	loadEffectiveConfigWithDiagnostics,
-	PI_PROJECT_LOCAL_SETTINGS,
+	PI_PROJECT_DIR,
+	PROJECT_LOCAL_SETTINGS_FILE,
 	writeGlobalSetting,
 	type SettingsFile,
 	type SettingUpdate,
@@ -152,7 +153,7 @@ test("provenance reports defaults when no source sets a value", () => {
 test("provenance names the global file, the project-local file, and the inline JSON", () => {
 	withTempDir((dir) => {
 		const globalPath = join(dir, "global.json");
-		const localPath = join(dir, PI_PROJECT_LOCAL_SETTINGS[0]!);
+		const localPath = join(dir, PI_PROJECT_DIR, PROJECT_LOCAL_SETTINGS_FILE);
 		mkdirSync(join(localPath, ".."), { recursive: true });
 		writeFileSync(globalPath, JSON.stringify({
 			autoMode: {
@@ -203,7 +204,7 @@ test("provenance ignores invalid values, which the merge also ignores", () => {
 test("provenance skips the project-local file while the project is untrusted", () => {
 	withTempDir((dir) => {
 		const globalPath = join(dir, "global.json");
-		const localPath = join(dir, PI_PROJECT_LOCAL_SETTINGS[0]!);
+		const localPath = join(dir, PI_PROJECT_DIR, PROJECT_LOCAL_SETTINGS_FILE);
 		mkdirSync(join(localPath, ".."), { recursive: true });
 		writeFileSync(localPath, JSON.stringify({ autoMode: { classifierStrategy: "detailed" } }));
 

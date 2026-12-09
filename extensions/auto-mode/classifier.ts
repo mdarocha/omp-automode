@@ -25,7 +25,6 @@ import { resolveClassifierModels } from "./classifier-models.ts";
 import {
   failureFromResponse,
   failureFromThrown,
-  formatFailure,
 } from "./classifier-errors.ts";
 import {
   classifyWithFallback,
@@ -284,7 +283,6 @@ async function completeClassifierAttempt(
   parentSignal: AbortSignal | undefined,
   options: Omit<Parameters<ClassifierCompletionFn>[2], "signal">,
 ): Promise<AssistantMessage> {
-  parentSignal?.throwIfAborted();
   // Codex caches WebSockets by session ID. Pi cleans up its own session ID,
   // but not the classifier's separate cache ID, so retain no classifier socket.
   const requestOptions = withSessionHeaders(model, {
@@ -638,21 +636,14 @@ function responseAttempt(
   };
 }
 
-type ClassifierStageResult = ClassificationDecision & {
-  failure?: "infrastructure";
-};
-
-const CANCELLED: ClassificationDecision = {
-  decision: "block", tier: "none", reason: "Classifier request cancelled; auto mode fails closed.",
-};
-
 function classifierFailure(
   response: AssistantMessage,
   label: "Classifier" | "Fast classifier",
+  stage: ClassifierStage,
   signal: AbortSignal | undefined,
   retryLength = false,
   allowToolUse = false,
-): ClassifierStageResult | undefined {
+): ClassificationDecision | undefined {
   if (
     response.stopReason === "stop" ||
     (retryLength && response.stopReason === "length") ||
@@ -670,7 +661,7 @@ function classifierFailure(
     decision: "block",
     tier: "none",
     reason: `${label} failed; auto mode fails closed: ${message}`,
-    failure: failureFromResponse(response, message, signal),
+    failure: { ...failureFromResponse(response, message, signal), stage },
   };
 }
 
@@ -689,7 +680,7 @@ export async function classifyWithRetry(
   prompt: ClassifierCompletionContext,
   signal: AbortSignal | undefined,
   options: RetryOptions = {},
-): Promise<ClassifierStageResult> {
+): Promise<ClassificationDecision> {
   const maxAttempts = options.maxAttempts ?? 2;
   const maxTokens = options.maxTokens ?? DETAILED_CLASSIFIER_MAX_TOKENS;
   const temperature = options.temperature;
@@ -698,7 +689,6 @@ export async function classifyWithRetry(
   let lastReason =
     "Classifier response did not contain a valid classifier decision tool call; auto mode fails closed.";
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    if (signal?.aborted) return CANCELLED;
     const started = Date.now();
     const timeoutMs = requestTimeoutMs(options.timeoutMs, options.deadline);
     let response: AssistantMessage;
@@ -734,18 +724,17 @@ export async function classifyWithRetry(
         decision: "block",
         tier: "none",
         reason: `Classifier failed; auto mode fails closed: ${message}`,
-        failure: failureFromThrown(error, signal),
+        failure: { ...failureFromThrown(error, signal), stage },
       };
     }
     const durationMs = Date.now() - started;
-    const failure = classifierFailure(response, "Classifier", signal, true, true);
+    const failure = classifierFailure(response, "Classifier", stage, signal, true, true);
     const decision = response.stopReason === "toolUse"
       ? parseClassifierDecision(response)
       : undefined;
     onAttempt?.(
       responseAttempt(stage, attempt + 1, response, durationMs, decision, false),
     );
-    if (signal?.aborted) return CANCELLED;
     if (failure) return failure;
     if (decision) return decision;
     lastReason =
@@ -757,7 +746,7 @@ export async function classifyWithRetry(
     decision: "block",
     tier: "none",
     reason: lastReason,
-    failure: formatFailure(lastReason),
+    failure: { kind: "invalid-response", message: lastReason, stage },
   };
 }
 
@@ -797,7 +786,12 @@ export async function classifyInStages(
       detailedPrompt,
     );
     if (detailedLimitReason) {
-      return { decision: "block", tier: "none", reason: detailedLimitReason };
+      return {
+        decision: "block",
+        tier: "none",
+        reason: detailedLimitReason,
+        failure: { kind: "context-limit", message: detailedLimitReason, stage: "detailed" },
+      };
     }
 
     return classifyWithRetry(
@@ -841,7 +835,7 @@ export async function classifyInStages(
       decision: "block",
       tier: "none",
       reason: fastLimitReason,
-      failure: formatFailure(fastLimitReason),
+      failure: { kind: "context-limit", message: fastLimitReason, stage: "fast" },
     };
   }
 
@@ -881,12 +875,12 @@ export async function classifyInStages(
       decision: "block",
       tier: "none",
       reason: `Fast classifier failed; auto mode fails closed: ${message}`,
-      failure: failureFromThrown(error, signal),
+      failure: { ...failureFromThrown(error, signal), stage: "fast" },
     };
   }
 
   const fastText = extractAssistantText(fastResponse, false).trim();
-  const failure = classifierFailure(fastResponse, "Fast classifier", signal);
+  const failure = classifierFailure(fastResponse, "Fast classifier", "fast", signal);
   options.onAttempt?.(
     responseAttempt(
       "fast",
@@ -897,7 +891,6 @@ export async function classifyInStages(
       false,
     ),
   );
-  if (signal?.aborted) return CANCELLED;
   if (failure) return failure;
   if (fastText === "0") {
     return {
@@ -949,7 +942,7 @@ export async function classifyDetailed(
       decision: "block",
       tier: "none",
       reason: detailedLimitReason,
-      failure: formatFailure(detailedLimitReason),
+      failure: { kind: "context-limit", message: detailedLimitReason, stage: "detailed" },
     };
   }
 
@@ -991,6 +984,9 @@ export const defaultClassifyAction: ClassifyAction = async (
   config,
   action,
   loadedContext,
+  notes = [],
+  sessionCreatedPaths = [],
+  hints,
   controls = describeActiveControls(ctx.cwd),
 ): Promise<ClassifyResult> => {
   const decisionStarted = Date.now();
@@ -998,14 +994,6 @@ export const defaultClassifyAction: ClassifyAction = async (
   const transcript = buildClassifierTranscript(ctx, {
     maxUserTokens: config.maxUserTranscriptTokens,
     maxToolTokens: config.maxToolTranscriptTokens,
-    maxUserMessages: config.maxUserTranscriptMessages,
-    maxToolCalls: config.maxToolTranscriptCalls,
-    includeToolResults: config.includeToolResults,
-    maxToolResultTokens: config.maxToolResultTranscriptTokens,
-    maxToolResults: config.maxToolResultTranscriptEntries,
-    includeParentUserMessages: config.includeParentUserMessages,
-    maxParentUserTokens: config.maxParentUserTranscriptTokens,
-    maxParentUserMessages: config.maxParentUserTranscriptMessages,
   });
   const createdPaths = formatSessionCreatedPaths(sessionCreatedPaths);
   const contextText = `<loaded-project-instructions>\n${
@@ -1038,7 +1026,7 @@ export const defaultClassifyAction: ClassifyAction = async (
       : classifyWithJev(deadlineConfig(), jevAction, contextText, systemPrompt, ctx.signal);
   }
   const judgeAttempts: ClassifierIoAttempt[] = [];
-  if (config.classifierStrategy === "hybrid" && !options?.skipJudge && bridge) {
+  if (config.classifierStrategy === "hybrid" && !hints?.skipJudge && bridge) {
     const judged = await runJudge({
       bridge,
       ctx,
@@ -1076,7 +1064,7 @@ export const defaultClassifyAction: ClassifyAction = async (
       decision: "block",
       tier: "none",
       reason,
-      failure: { kind: "auth", message: reason },
+      failure: { kind: "no-classifier", message: reason },
       reasoning: classifierReasoningForConfig(config.classifierReasoningLevel),
     };
   }
@@ -1096,20 +1084,6 @@ export const defaultClassifyAction: ClassifyAction = async (
     detailedInstruction: CLASSIFIER_DETAILED_INSTRUCTION,
   };
   const actionMessage = buildClassifierActionMessage(action, hints?.notes);
-  const decision = await classifyInStages(
-    completionPlan.completeFn,
-    classifier,
-    { systemPrompt, contextMessage, actionMessage },
-    ctx.signal,
-    {
-      sessionId: classifierCacheSessionId(ctx),
-      fastClassifierMaxTokens: config.fastClassifierMaxTokens,
-      timeoutMs: config.classifierTimeoutMs,
-      reasoningLevel: completionPlan.reasoningLevel,
-      skipFastStage: hints?.skipFastStage,
-      onAttempt: (attempt) => attempts.push(attempt),
-    },
-  );
 
   const classifyWithModel = async (model: Model<any>): Promise<ClassifyResult> => {
     const completionPlan = createClassifierCompletionPlan(
@@ -1149,6 +1123,7 @@ export const defaultClassifyAction: ClassifyAction = async (
         timeoutMs: config.classifierTimeoutMs,
         deadline,
         reasoningLevel: completionPlan.reasoningLevel,
+        skipFastStage: hints?.skipFastStage,
         onAttempt: (attempt) => attempts.push(attempt),
       },
     );

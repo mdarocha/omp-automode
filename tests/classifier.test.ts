@@ -112,7 +112,7 @@ test("classifier tool-call parser accepts exact decisions and rejects invalid ou
 	assert.equal(parseClassifierDecision(multiple), undefined);
 });
 
-test("classifier transcript keeps user intent and tool calls, strips assistant prose, and labels tool results as untrusted", () => {
+test("classifier transcript keeps user intent and tool calls but strips assistant prose and tool results", () => {
 	const entries = [
 		{ type: "message", message: { role: "user", content: [{ type: "text", text: "Fix the parser" }] } },
 		{

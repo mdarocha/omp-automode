@@ -24,13 +24,7 @@ import {
   DEFAULT_AGENT_HUB,
   DEFAULT_HEADLESS_ASK,
   DEFAULT_LOG_CONFIG,
-  DEFAULT_MAX_PARENT_USER_TRANSCRIPT_MESSAGES,
-  DEFAULT_MAX_PARENT_USER_TRANSCRIPT_TOKENS,
-  DEFAULT_MAX_TOOL_RESULT_TRANSCRIPT_ENTRIES,
-  DEFAULT_MAX_TOOL_RESULT_TRANSCRIPT_TOKENS,
-  DEFAULT_MAX_TOOL_TRANSCRIPT_CALLS,
   DEFAULT_MAX_TOOL_TRANSCRIPT_TOKENS,
-  DEFAULT_MAX_USER_TRANSCRIPT_MESSAGES,
   DEFAULT_MAX_USER_TRANSCRIPT_TOKENS,
   DEFAULT_PROTECTED_PATHS,
   DEFAULT_READ_ONLY_ROOTS,
@@ -210,8 +204,8 @@ function globalConfigConflict(
 export function prepareGlobalConfig(
   options: PrepareGlobalConfigOptions = {},
 ): GlobalConfigPreparation {
-  const currentPath = options.currentPath ?? piGlobalSettingsPaths()[0];
-  const legacyPath = options.legacyPath ?? piLegacyGlobalSettingsPath();
+  const currentPath = options.currentPath ?? PI_GLOBAL_SETTINGS[0];
+  const legacyPath = options.legacyPath ?? PI_LEGACY_GLOBAL_SETTINGS;
   const currentExists = existsSync(currentPath);
   const legacyExists = existsSync(legacyPath);
   const unlinkFile = options.unlinkFile ?? unlinkSync;
@@ -352,7 +346,6 @@ export function validateSettingsFile(
       const knownAutoMode = new Set([
         "enabled",
         "classifierModel",
-        "classifierFallbackModels",
         "classifierReasoningLevel",
         "classifierTimeoutMs",
         "classifyReadOnlyTools",
@@ -368,14 +361,6 @@ export function validateSettingsFile(
         "readOnlyRoots",
         "maxUserTranscriptTokens",
         "maxToolTranscriptTokens",
-        "maxUserTranscriptMessages",
-        "maxToolTranscriptCalls",
-        "includeToolResults",
-        "maxToolResultTranscriptTokens",
-        "maxToolResultTranscriptEntries",
-        "includeParentUserMessages",
-        "maxParentUserTranscriptTokens",
-        "maxParentUserTranscriptMessages",
         "environment",
         "allow",
         "protectedPaths",
@@ -394,14 +379,6 @@ export function validateSettingsFile(
         hasOwn(autoMode, "enabled") && typeof autoMode.enabled !== "boolean"
       ) {
         diagnostics.push(`${source}: autoMode.enabled must be a boolean`);
-      }
-      if (
-        hasOwn(autoMode, "classifierFallbackModels") &&
-        !isValidClassifierFallbackModels(autoMode.classifierFallbackModels)
-      ) {
-        diagnostics.push(
-          `${source}: autoMode.classifierFallbackModels must be an array of provider/model strings`,
-        );
       }
       if (
         hasOwn(autoMode, "classifierModel") &&
@@ -511,18 +488,9 @@ export function validateSettingsFile(
         diagnostics,
       );
       for (
-        const key of ["includeToolResults", "includeParentUserMessages"] as const
-      ) {
-        if (hasOwn(autoMode, key) && typeof autoMode[key] !== "boolean") {
-          diagnostics.push(`${source}: autoMode.${key} must be a boolean`);
-        }
-      }
-      for (
         const key of [
           "maxUserTranscriptTokens",
           "maxToolTranscriptTokens",
-          "maxToolResultTranscriptTokens",
-          "maxParentUserTranscriptTokens",
         ] as const
       ) {
         if (
@@ -531,23 +499,6 @@ export function validateSettingsFile(
         ) {
           diagnostics.push(
             `${source}: autoMode.${key} must be an integer of at least 32`,
-          );
-        }
-      }
-      for (
-        const key of [
-          "maxUserTranscriptMessages",
-          "maxToolTranscriptCalls",
-          "maxToolResultTranscriptEntries",
-          "maxParentUserTranscriptMessages",
-        ] as const
-      ) {
-        if (
-          hasOwn(autoMode, key) &&
-          (!Number.isInteger(autoMode[key]) || Number(autoMode[key]) < 1)
-        ) {
-          diagnostics.push(
-            `${source}: autoMode.${key} must be an integer of at least 1`,
           );
         }
       }
@@ -816,10 +767,6 @@ function validTranscriptBudget(value: unknown): value is number {
   return Number.isInteger(value) && Number(value) >= 32;
 }
 
-function validTranscriptCount(value: unknown): value is number {
-  return Number.isInteger(value) && Number(value) >= 1;
-}
-
 function validFastClassifierBudget(value: unknown): value is number {
   return Number.isInteger(value) && Number(value) >= 16;
 }
@@ -841,9 +788,6 @@ function applyAutoModeScalars(
     classifierModel: isValidClassifierModel(settings.classifierModel)
       ? settings.classifierModel
       : base.classifierModel,
-    classifierFallbackModels: isValidClassifierFallbackModels(settings.classifierFallbackModels)
-      ? [...settings.classifierFallbackModels]
-      : base.classifierFallbackModels,
     classifierReasoningLevel: isClassifierReasoningLevel(
         settings.classifierReasoningLevel,
       )
@@ -892,42 +836,6 @@ function applyAutoModeScalars(
       )
       ? settings.maxToolTranscriptTokens
       : base.maxToolTranscriptTokens,
-    maxUserTranscriptMessages: validTranscriptCount(
-        settings.maxUserTranscriptMessages,
-      )
-      ? settings.maxUserTranscriptMessages
-      : base.maxUserTranscriptMessages,
-    maxToolTranscriptCalls: validTranscriptCount(
-        settings.maxToolTranscriptCalls,
-      )
-      ? settings.maxToolTranscriptCalls
-      : base.maxToolTranscriptCalls,
-    includeToolResults: typeof settings.includeToolResults === "boolean"
-      ? settings.includeToolResults
-      : base.includeToolResults,
-    maxToolResultTranscriptTokens: validTranscriptBudget(
-        settings.maxToolResultTranscriptTokens,
-      )
-      ? settings.maxToolResultTranscriptTokens
-      : base.maxToolResultTranscriptTokens,
-    maxToolResultTranscriptEntries: validTranscriptCount(
-        settings.maxToolResultTranscriptEntries,
-      )
-      ? settings.maxToolResultTranscriptEntries
-      : base.maxToolResultTranscriptEntries,
-    includeParentUserMessages: typeof settings.includeParentUserMessages === "boolean"
-      ? settings.includeParentUserMessages
-      : base.includeParentUserMessages,
-    maxParentUserTranscriptTokens: validTranscriptBudget(
-        settings.maxParentUserTranscriptTokens,
-      )
-      ? settings.maxParentUserTranscriptTokens
-      : base.maxParentUserTranscriptTokens,
-    maxParentUserTranscriptMessages: validTranscriptCount(
-        settings.maxParentUserTranscriptMessages,
-      )
-      ? settings.maxParentUserTranscriptMessages
-      : base.maxParentUserTranscriptMessages,
     log: mergeLog(base.log, settings.log),
   };
 }
@@ -1039,7 +947,6 @@ export function buildEffectiveConfigFromSources(
 ): EffectiveConfig {
   let config: EffectiveConfig = {
     enabled: true,
-    classifierFallbackModels: [],
     classifyReadOnlyTools: DEFAULT_CLASSIFY_READ_ONLY_TOOLS,
     classifierStrategy: DEFAULT_CLASSIFIER_STRATEGY,
     classifierReasoningLevel: DEFAULT_CLASSIFIER_REASONING_LEVEL,
@@ -1281,6 +1188,11 @@ export function loadEffectiveConfigWithDiagnostics(
       ...sharedAllowDiagnostics,
       ...diagnostics,
     ],
+    sources: {
+      global: globalSettingsPath,
+      projectLocal: projectLocal.path,
+      projectShared: projectShared.path,
+    },
     provenance: settingsProvenance([
       ...fileLayers(globalFiles, "global"),
       ...fileLayers(projectLocalFiles, "project-local"),
@@ -1370,7 +1282,7 @@ export function writeGlobalSetting(
 /** Persist the global default classifier model while preserving other settings. */
 export function writeGlobalClassifierModel(
   classifierModel: string,
-  path = piGlobalSettingsPaths()[0],
+  path = PI_GLOBAL_SETTINGS[0],
 ): void {
   writeGlobalSetting({ key: "classifierModel", value: classifierModel }, path);
 }

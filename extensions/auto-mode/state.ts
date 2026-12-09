@@ -1,11 +1,20 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { DENIAL_HISTORY_LIMIT } from "./constants.ts";
+import { CLASSIFIER_ERROR_HISTORY_LIMIT, DENIAL_HISTORY_LIMIT } from "./constants.ts";
 import { restoreCreatedPaths } from "./provenance.ts";
-import type { AutoModeState, DenialRecord, EffectiveConfig } from "./types.ts";
+import type { EnabledOverride } from "./session-tree.ts";
+import type {
+  AgentIdentity,
+  AutoModeState,
+  ClassifierErrorRecord,
+  DenialRecord,
+  EffectiveConfig,
+  EnabledSource,
+} from "./types.ts";
 import { safeJson, truncateMiddle } from "./utils.ts";
 
 /** Session entry holding counters, recent denials, created paths, and the `/automode on|off` choice. */
 export const STATE_ENTRY = "pi-automode-state";
+
 
 export function pushDenial(state: AutoModeState, denial: DenialRecord): void {
   state.recentDenials = [
@@ -53,7 +62,28 @@ export function agentIdentity(ctx: ExtensionContext): AgentIdentity | undefined 
   };
 }
 
-/** `config` is the effective config, with any `/automode on|off` choice applied. */
+/** Icon for themes that expose no glyphs, such as Pi's. */
+export const FALLBACK_STATUS_ICON = "●";
+
+/** The slice of an OMP theme used to pick the status icon. Pi themes have neither field. */
+export type StatusTheme = {
+  cmd?: { shield?: string };
+  icon?: { auto?: string };
+};
+
+/**
+ * OMP's `cmd.shield` glyph follows the symbol preset (unicode, nerd). The ascii
+ * preset leaves it empty, so fall back to `icon.auto`, then to a plain glyph.
+ */
+export function statusIcon(theme: StatusTheme | undefined): string {
+  return theme?.cmd?.shield || theme?.icon?.auto || FALLBACK_STATUS_ICON;
+}
+
+/**
+ * One compact segment: `<icon> auto`, `<icon> auto · N blocked`, `<icon> off`,
+ * or `<icon> checking…` while a classifier call is in flight. `config` is the
+ * effective config, with any `/automode on|off` choice applied.
+ */
 export function statusLine(
   config: EffectiveConfig,
   state: AutoModeState,
@@ -129,7 +159,15 @@ export function actionSummary(
 export type PersistedState = AutoModeState & { enabledOverride?: boolean };
 
 export function initialState(): AutoModeState {
-  return { checkedActions: 0, blockedActions: 0, classifierAllowed: 0, classifierDenied: 0, recentDenials: [], createdPaths: [] };
+  return {
+    checkedActions: 0,
+    blockedActions: 0,
+    classifierAllowed: 0,
+    classifierDenied: 0,
+    recentDenials: [],
+    recentClassifierErrors: [],
+    createdPaths: [],
+  };
 }
 
 export function restoreState(ctx: ExtensionContext): {
@@ -161,6 +199,9 @@ export function restoreState(ctx: ExtensionContext): {
         classifierDenied: entry.data.classifierDenied ?? 0,
         recentDenials: Array.isArray(entry.data.recentDenials)
           ? entry.data.recentDenials.slice(-DENIAL_HISTORY_LIMIT)
+          : [],
+        recentClassifierErrors: Array.isArray(entry.data.recentClassifierErrors)
+          ? entry.data.recentClassifierErrors.slice(-CLASSIFIER_ERROR_HISTORY_LIMIT)
           : [],
         createdPaths: restoreCreatedPaths(entry.data.createdPaths),
       },

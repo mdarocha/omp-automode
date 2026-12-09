@@ -60,17 +60,6 @@ export const DEFAULT_PROTECTED_PATHS = [
 
 export const DEFAULT_MAX_USER_TRANSCRIPT_TOKENS = 8000;
 export const DEFAULT_MAX_TOOL_TRANSCRIPT_TOKENS = 4000;
-/** Message-count budgets. They apply on top of the token budgets above. */
-export const DEFAULT_MAX_USER_TRANSCRIPT_MESSAGES = 30;
-export const DEFAULT_MAX_TOOL_TRANSCRIPT_CALLS = 40;
-/** Tool results reach the classifier as bounded, untrusted excerpts. */
-export const DEFAULT_INCLUDE_TOOL_RESULTS = true;
-export const DEFAULT_MAX_TOOL_RESULT_TRANSCRIPT_TOKENS = 2000;
-export const DEFAULT_MAX_TOOL_RESULT_TRANSCRIPT_ENTRIES = 10;
-/** A subagent's classifier also sees the user's messages from the main session above it. */
-export const DEFAULT_INCLUDE_PARENT_USER_MESSAGES = true;
-export const DEFAULT_MAX_PARENT_USER_TRANSCRIPT_TOKENS = 2000;
-export const DEFAULT_MAX_PARENT_USER_TRANSCRIPT_MESSAGES = 6;
 export const DENIAL_HISTORY_LIMIT = 12;
 export const CLASSIFIER_ERROR_HISTORY_LIMIT = 12;
 

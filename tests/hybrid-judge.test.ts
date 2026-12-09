@@ -15,7 +15,7 @@ import {
 	setOmpBridgeForTesting,
 	statusText,
 	validateSettingsFile,
-	type ClassifyOptions,
+	type ClassifyHints,
 	type JudgeOutcome,
 	type JudgeProbabilities,
 	type JudgeRequest,
@@ -365,7 +365,7 @@ test("a judge that is not Jev is asked the policy set and the policy rules decid
 
 test("actions that skip the judge, and Pi without the bridge, go straight to the detailed classifier", async () => {
 	await withHybrid(CLASSIFIER_ALLOW, async () => outcome(SAFE), async ({ ctx, requests, judgeRequests }) => {
-		await defaultClassifyAction(ctx, baseConfig({ classifierStrategy: "hybrid", classifierModel: "@smol" }), ACTION, "", { skipJudge: true });
+		await defaultClassifyAction(ctx, baseConfig({ classifierStrategy: "hybrid", classifierModel: "@smol" }), ACTION, "", [], [], { skipJudge: true });
 		assert.equal(judgeRequests.length, 0);
 		assert.deepEqual(requests, [{ detailed: true }]);
 	});
@@ -379,14 +379,14 @@ test("actions that skip the judge, and Pi without the bridge, go straight to the
 });
 
 test("the tool hook sends ask-forced and eval actions past the judge", async () => {
-	const seen: Array<{ tool: string; options?: ClassifyOptions }> = [];
+	const seen: Array<{ tool: string; hints?: ClassifyHints }> = [];
 	const fake = createFakePi();
 	const ask = parseToolPattern("bash(npm publish*)");
 	assert.ok(ask);
 	createPiAutomode({
 		loadConfig: () => baseConfig({ classifierStrategy: "hybrid", permissionAsk: [ask] }),
-		classifyAction: async (_ctx, _config, action, _loaded, options) => {
-			seen.push({ tool: (JSON.parse(action) as { toolName: string }).toolName, options });
+		classifyAction: async (_ctx, _config, action, _loaded, _notes, _created, hints) => {
+			seen.push({ tool: (JSON.parse(action) as { toolName: string }).toolName, hints });
 			return { decision: "allow", tier: "none", reason: "ok" };
 		},
 	})(fake.pi);
@@ -395,7 +395,7 @@ test("the tool hook sends ask-forced and eval actions past the judge", async () 
 	await fake.emit("tool_call", { toolName: "bash", input: { command: "echo ok" } }, ctx);
 	await fake.emit("tool_call", { toolName: "eval", input: { code: "1+1" } }, ctx);
 	await fake.emit("tool_call", { toolName: "bash", input: { command: "npm publish" } }, ctx);
-	assert.deepEqual(seen.map(({ tool, options }) => [tool, options?.skipJudge]), [["bash", false], ["eval", true], ["bash", true]]);
+	assert.deepEqual(seen.map(({ tool, hints }) => [tool, hints?.skipJudge]), [["bash", false], ["eval", true], ["bash", true]]);
 });
 
 type FakeCandidate = { kind: JudgeKind; probabilities?: JudgeProbabilities; fail?: Error };

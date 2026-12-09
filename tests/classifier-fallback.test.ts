@@ -28,10 +28,10 @@ function failing(failure: ClassifierFailure): ClassifyResult {
 }
 
 const RATE_LIMITED = (retryAfterMs?: number): ClassifyResult =>
-	failing({ kind: "rate_limit", message: "429", ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
+	failing({ kind: "rate-limit", message: "429", ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
 const TIMED_OUT = failing({ kind: "timeout", message: "timed out" });
 const SERVER_ERROR = failing({ kind: "server", message: "503" });
-const BAD_FORMAT = failing({ kind: "format", message: "garbage" });
+const BAD_FORMAT = failing({ kind: "invalid-response", message: "garbage" });
 
 /** A manual clock plus a scripted `run`: each candidate pops its next result. */
 function harness(script: Record<string, ClassifyResult[]>, runMs = 0) {
@@ -112,14 +112,14 @@ test("the cooldown ends after the provider's retry-after, then the provider is p
 test("a rate limit without a hint uses the default cooldown; a huge hint is capped", () => {
 	let clock = 0;
 	const cooldowns = new ClassifierCooldowns(() => clock);
-	cooldowns.trip(A1, { kind: "rate_limit", message: "429" });
+	cooldowns.trip(A1, { kind: "rate-limit", message: "429" });
 	clock = DEFAULT_RATE_LIMIT_COOLDOWN_MS - 1;
 	assert.ok(cooldowns.active(A1));
 	clock = DEFAULT_RATE_LIMIT_COOLDOWN_MS;
 	assert.equal(cooldowns.active(A1), undefined);
 
 	clock = 0;
-	cooldowns.trip(B1, { kind: "rate_limit", message: "429", retryAfterMs: 50 * 3_600_000 });
+	cooldowns.trip(B1, { kind: "rate-limit", message: "429", retryAfterMs: 50 * 3_600_000 });
 	clock = MAX_COOLDOWN_MS - 1;
 	assert.ok(cooldowns.active(B1));
 	assert.equal(cooldowns.active(B1)?.retryInMs, 50 * 3_600_000 - clock);
@@ -129,12 +129,12 @@ test("a rate limit without a hint uses the default cooldown; a huge hint is capp
 
 test("only rate limits and repeated timeouts trip the circuit breaker", () => {
 	const cooldowns = new ClassifierCooldowns(() => 0);
-	for (const kind of ["timeout", "server", "auth", "format", "aborted"] as const) {
+	for (const kind of ["timeout", "server", "auth", "invalid-response", "aborted"] as const) {
 		cooldowns.trip(A1, { kind, message: kind });
 		assert.equal(cooldowns.active(A1), undefined, kind);
 	}
 	cooldowns.clear();
-	cooldowns.trip(A1, { kind: "rate_limit", message: "429" });
+	cooldowns.trip(A1, { kind: "rate-limit", message: "429" });
 	assert.ok(cooldowns.active(A1));
 	cooldowns.clear();
 	assert.equal(cooldowns.active(A1), undefined);
@@ -258,7 +258,7 @@ test("when every candidate fails the block says the classifier is unavailable, w
 	assert.equal(result.decision, "block");
 	assert.equal(result.tier, "none");
 	assert.equal(result.reason, "classifier unavailable (rate limited, retry in 53m)");
-	assert.equal(result.failure?.kind, "rate_limit");
+	assert.equal(result.failure?.kind, "rate-limit");
 	assert.equal(result.failure?.retryAfterMs, 53 * 60_000);
 });
 
@@ -298,7 +298,7 @@ test("at most MAX_CLASSIFIER_CANDIDATES distinct candidates are tried", async ()
 	const h = harness(script);
 	const result = await classifyWithFallback(chain, (c) => h.run(c), h.options);
 	assert.equal(h.calls.length, MAX_CLASSIFIER_CANDIDATES);
-	assert.equal(result.failure?.kind, "format");
+	assert.equal(result.failure?.kind, "invalid-response");
 });
 
 test("no new attempt starts after the decision budget is used", async () => {
@@ -333,7 +333,7 @@ test("attempts from every candidate are merged, stamped with the model, and type
 	assert.deepEqual(
 		result.io?.attempts.map(({ model, errorKind, retryAfterMs, error }) => ({ model, errorKind, retryAfterMs, error })),
 		[
-			{ model: "anthropic/haiku", errorKind: "rate_limit", retryAfterMs: 1000, error: "429" },
+			{ model: "anthropic/haiku", errorKind: "rate-limit", retryAfterMs: 1000, error: "429" },
 			{ model: "github-copilot/haiku", errorKind: undefined, retryAfterMs: undefined, error: undefined },
 		],
 	);

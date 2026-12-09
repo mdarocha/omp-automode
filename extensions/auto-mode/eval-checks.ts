@@ -41,6 +41,7 @@ function analyzeEmbedded(analyze: BashAnalyzer, command: string): BashAnalysis {
       commands: [],
       redirects: [],
       writeRedirectTargets: [],
+      groupWriteRedirectTargets: [],
       structure: [],
       allowStructureSafe: false,
       errors: [{

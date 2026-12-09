@@ -5,7 +5,8 @@ import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
 	createPiAutomode,
-	PI_PROJECT_LOCAL_SETTINGS,
+	PI_PROJECT_DIR,
+	PROJECT_LOCAL_SETTINGS_FILE,
 	setOmpBridgeForTesting,
 	type EffectiveConfig,
 	type OmpBridge,
@@ -257,7 +258,7 @@ test("a blocked global config refuses settings changes and says why", async () =
 test("the settings menu shows where each effective value comes from", async () => {
 	await withTempDir((dir) => withInline({ autoMode: { log: { enabled: true } } }, async () => {
 		const globalPath = join(dir, "global.json");
-		const localPath = join(dir, PI_PROJECT_LOCAL_SETTINGS[0]!);
+		const localPath = join(dir, PI_PROJECT_DIR, PROJECT_LOCAL_SETTINGS_FILE);
 		mkdirSync(join(localPath, ".."), { recursive: true });
 		writeFileSync(globalPath, JSON.stringify({ autoMode: { classifierStrategy: "detailed" } }));
 		writeFileSync(localPath, JSON.stringify({ autoMode: { judgeConfidence: 0.8 } }));
@@ -320,7 +321,7 @@ test("saving a setting that PI_AUTOMODE_SETTINGS_JSON overrides says which sourc
 test("saving a setting that the project-local file overrides names that file", async () => {
 	await withTempDir((dir) => withInline(undefined, async () => {
 		const globalPath = join(dir, "global.json");
-		const localPath = join(dir, PI_PROJECT_LOCAL_SETTINGS[0]!);
+		const localPath = join(dir, PI_PROJECT_DIR, PROJECT_LOCAL_SETTINGS_FILE);
 		mkdirSync(join(localPath, ".."), { recursive: true });
 		writeFileSync(localPath, JSON.stringify({ autoMode: { judgeConfidence: 0.7 } }));
 		const h = await createHarness({

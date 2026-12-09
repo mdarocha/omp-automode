@@ -3,19 +3,9 @@ import { sessionEvidenceSources, type SessionEvidenceSource } from "./session-tr
 import { safeJson, truncateMiddle } from "./utils.ts";
 
 const MAX_USER_ENTRY_TOKENS = 1000;
-// The first user message is the brief: it defines the task and its bounds.
-const MAX_BRIEF_ENTRY_TOKENS = 2000;
-const MAX_ASK_ANSWER_ENTRY_TOKENS = 500;
-const MAX_PINNED_ASK_ANSWERS = 8;
 const MAX_TOOL_ENTRY_TOKENS = 1000;
-const MAX_TOOL_RESULT_ENTRY_TOKENS = 400;
-const USER_SPEAKER = "User";
-const PARENT_USER_SPEAKER = "User (main session)";
-const PARENT_USER_OPEN_TAG = "<parent-session-user-messages>";
-const PARENT_USER_CLOSE_TAG = "</parent-session-user-messages>";
-const OMITTED_ENTRIES_MARKER = "<transcript_entries_omitted />";
-const BACKGROUND_JOB_TOOL = "background-job";
-const UNKNOWN_TOOL = "unknown";
+const MAX_RECENT_TOOL_ENTRIES = 40;
+const CHARS_PER_APPROX_TOKEN = 4;
 
 type TranscriptEntry = {
   index: number;
@@ -23,29 +13,11 @@ type TranscriptEntry = {
   timestamp?: number;
   kind: "user" | "delegation" | "tool";
   text: string;
-  /** User-kind entries: the label before the colon, e.g. `User` or `Coordinator Main`. */
-  speaker?: string;
-  /** Kept whatever the message and token budgets say. */
-  pinned?: boolean;
-  /** The entry is a verified answer to an `ask` question. */
-  ask?: boolean;
-  /** Result-kind entries: rendered once the remaining budget is known. */
-  result?: ToolResultInput;
 };
 
 export type ClassifierTranscriptBudgets = {
   maxUserTokens: number;
   maxToolTokens: number;
-  /** Newest user, coordinator, and peer messages to keep. Pinned entries and the latest message always stay. */
-  maxUserMessages?: number;
-  maxToolCalls?: number;
-  includeToolResults?: boolean;
-  maxToolResultTokens?: number;
-  maxToolResults?: number;
-  /** Under an OMP subagent, add the root session's user messages as their own block. */
-  includeParentUserMessages?: boolean;
-  maxParentUserMessages?: number;
-  maxParentUserTokens?: number;
 };
 
 /** Session entry holding user answers captured from OMP's built-in ask tool. */
@@ -137,7 +109,6 @@ function flattenUserContent(content: unknown): string {
 }
 
 function collectAssistantToolCalls(content: unknown): Array<{
-  id: string | undefined;
   name: string;
   input: unknown;
 }> {
@@ -148,7 +119,6 @@ function collectAssistantToolCalls(content: unknown): Array<{
         block,
       ): block is {
         type: string;
-        id?: unknown;
         name?: string;
         arguments?: unknown;
         input?: unknown;
@@ -156,7 +126,6 @@ function collectAssistantToolCalls(content: unknown): Array<{
     )
     .filter((block) => block.type === "toolCall" || block.type === "tool_use")
     .map((block) => ({
-      id: typeof block.id === "string" ? block.id : undefined,
       name: String(block.name ?? "tool"),
       input: "arguments" in block ? block.arguments : block.input,
     }));
@@ -249,16 +218,7 @@ function collectTranscriptEntries(
           order,
           timestamp,
           kind: "user",
-          speaker: agentMessageLabel(forwarded),
-          text: forwarded.body,
-        });
-      } else if (job) {
-        entries.push({
-          index,
-          order: 0,
-          kind: "result",
-          text: "",
-          result: { toolName: BACKGROUND_JOB_TOOL, ...job },
+          text: `Answered ask question "${question}": ${answer}`,
         });
       }
       continue;
@@ -268,7 +228,6 @@ function collectTranscriptEntries(
     for (const [order, toolCall] of collectAssistantToolCalls(
       message.content,
     ).entries()) {
-      if (toolCall.id !== undefined) callInputs.set(toolCall.id, toolCall.input);
       entries.push({
         index,
         order,
@@ -279,18 +238,12 @@ function collectTranscriptEntries(
     }
   }
 
-  // Only the newest answers stay pinned; older ones compete as ordinary messages.
-  const askEntries = entries.filter((entry) => entry.ask);
-  for (const entry of askEntries.slice(0, -MAX_PINNED_ASK_ANSWERS)) {
-    entry.pinned = false;
-  }
   return entries;
 }
 
 function selectUserEntries(
   entries: TranscriptEntry[],
   maxTokens: number,
-  maxMessages: number,
 ): { selected: TranscriptEntry[]; omitted: boolean } {
   const users = entries.filter((entry) => entry.kind !== "tool");
   if (users.length === 0) return { selected: [], omitted: false };
@@ -365,14 +318,13 @@ function selectUserEntries(
 function selectToolEntries(
   entries: TranscriptEntry[],
   maxTokens: number,
-  maxCalls: number,
 ): { selected: TranscriptEntry[]; omitted: boolean } {
   const tools = entries.filter((entry) => entry.kind === "tool");
   const selected: TranscriptEntry[] = [];
   let usedTokens = 0;
 
   for (let index = tools.length - 1; index >= 0; index -= 1) {
-    if (selected.length >= maxCalls) break;
+    if (selected.length >= MAX_RECENT_TOOL_ENTRIES) break;
     const entry = tools[index];
     if (!entry) continue;
     const truncated = truncateToTokenCap(

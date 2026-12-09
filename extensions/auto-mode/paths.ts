@@ -17,11 +17,19 @@ import {
 import { fileURLToPath } from "node:url";
 import {
   HOME,
+  OMP_DEFAULT_AGENT_DIR,
+  OMP_GLOBAL_DATA_DIR_NAME,
+  OMP_PROJECT_DIR,
   PATH_BEARING_TOOLS,
+  PATH_LIST_DELIMITERS,
+  PATH_SELECTOR_BOUNDARY,
+  PI_AGENT_DIR,
   PI_GLOBAL_SETTINGS,
-  PI_PROJECT_LOCAL_SETTINGS,
-  PI_PROJECT_SHARED_SETTINGS,
+  PI_PROJECT_DIR,
   PROFILE_FILES,
+  PROJECT_LOCAL_SETTINGS_FILE,
+  PROJECT_SHARED_SETTINGS_FILE,
+  SELECTOR_PATH_TOOLS,
 } from "./constants.ts";
 import type { ActiveControls } from "./types.ts";
 
@@ -410,11 +418,9 @@ export const LOADED_EXTENSION_PATHS: readonly string[] = [
 ].map((path) => resolvePathForPolicy(path) ?? path);
 
 function isUnderLoadedExtension(normalizedPath: string): boolean {
-  return LOADED_EXTENSION_PATHS.some((root) => {
-    const normalizedRoot = normalizeProtectedPathForMatch(root);
-    return normalizedPath === normalizedRoot ||
-      normalizedPath.startsWith(`${normalizedRoot}/`);
-  });
+  return LOADED_EXTENSION_PATHS.some((root) =>
+    isUnderRoot(normalizedPath, normalizeProtectedPathForMatch(root))
+  );
 }
 
 /** Whether a path is one of the loaded extension's files, after resolving symlinks. */
@@ -432,10 +438,11 @@ export function describeActiveControls(
   return {
     extensionPaths: [...LOADED_EXTENSION_PATHS],
     globalConfigPaths: [...globalConfigPaths],
-    projectConfigPaths: [
-      ...PI_PROJECT_LOCAL_SETTINGS,
-      ...PI_PROJECT_SHARED_SETTINGS,
-    ].map((file) => resolve(cwd, file)),
+    projectConfigPaths: [OMP_PROJECT_DIR, PI_PROJECT_DIR].flatMap((dir) =>
+      [PROJECT_LOCAL_SETTINGS_FILE, PROJECT_SHARED_SETTINGS_FILE].map((file) =>
+        resolve(cwd, dir, file)
+      )
+    ),
     envPolicy: Boolean(process.env.PI_AUTOMODE_SETTINGS_JSON),
     cwd,
   };
@@ -450,7 +457,7 @@ export function isSafetyControlPath(path: string, cwd: string): boolean {
     return true;
   }
   if (
-    normalized.endsWith(`/${CONFIG_DIR_NAME}/auto-mode.json`) ||
+    normalized.endsWith("/.pi/auto-mode.json") ||
     normalized.endsWith("/auto-mode.json")
   ) {
     return true;
