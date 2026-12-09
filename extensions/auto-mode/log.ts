@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { piAgentDir } from "./constants.ts";
 import type {
   ClassifierIo,
   ClassifierIoAttempt,
@@ -122,16 +122,18 @@ export type LoggerOptions = {
   /** Effective cwd for an in-memory session. */
   sessionCwd?: string;
   sessionId: string;
-  /** Test/embedder override. Runtime uses ~/.pi/agent/extensions/pi-automode/logs under Pi and <agentDir>/automode/logs under omp. */
+  /** Test/embedder override. Runtime uses <agentDir>/extensions/pi-automode/logs under Pi (default agent directory `~/.pi/agent`) and <agentDir>/automode/logs under omp. */
   logRoot?: string;
   /** Test clock used for the UTC date partition. */
   now?: Date;
+  /** Log file extension. Undefined keeps the session file's, `.jsonl` without one. */
+  extension?: string;
 };
 
-export const DEFAULT_AUTOMODE_LOG_ROOT = join(
-  homedir(),
-  ".pi/agent/extensions/pi-automode/logs",
-);
+/** Pi's log root below the effective agent directory, resolved at call time. */
+export function defaultAutomodeLogRoot(): string {
+  return join(piAgentDir(), "extensions/pi-automode/logs");
+}
 
 const VALID_SESSION_ID =
   /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
@@ -162,16 +164,17 @@ export function resolveLogPath(
   sessionDir: string,
   sessionId: string,
   sessionCwd = process.cwd(),
-  logRoot = DEFAULT_AUTOMODE_LOG_ROOT,
+  logRoot = defaultAutomodeLogRoot(),
   now = new Date(),
+  extension?: string,
 ): string {
   if (sessionFile) {
     const ext = extname(sessionFile);
     const stem = ext ? basename(sessionFile, ext) : basename(sessionFile);
-    return join(dirname(sessionFile), `${stem}-pi-automode${ext}`);
+    return join(dirname(sessionFile), `${stem}-pi-automode${extension ?? ext}`);
   }
 
-  const logFile = `${safeLogSessionId(sessionId)}-pi-automode.jsonl`;
+  const logFile = `${safeLogSessionId(sessionId)}-pi-automode${extension ?? ".jsonl"}`;
   if (isAbsolute(sessionDir)) {
     return join(sessionDir, logFile);
   }
@@ -183,7 +186,7 @@ export function resolveLogPath(
   const dateDir = now.toISOString().slice(0, 10);
   const resolvedLogRoot = isAbsolute(logRoot)
     ? logRoot
-    : DEFAULT_AUTOMODE_LOG_ROOT;
+    : defaultAutomodeLogRoot();
   return join(
     resolvedLogRoot,
     projectDir,
@@ -213,6 +216,7 @@ export function createLogger(opts: LoggerOptions): Logger {
     opts.sessionCwd,
     opts.logRoot,
     opts.now,
+    opts.extension,
   );
   return {
     enabled,

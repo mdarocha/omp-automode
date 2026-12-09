@@ -16,9 +16,10 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-	PI_CONFIG_LOCATIONS,
-	PI_GLOBAL_SETTINGS,
-	PI_LEGACY_GLOBAL_SETTINGS,
+	DEFAULT_PI_AGENT_DIR,
+	piConfigLocations,
+	piGlobalSettingsPaths,
+	piLegacyGlobalSettingsPath,
 	createPiAutomode,
 	deterministicHardDeny,
 	loadEffectiveConfigWithDiagnostics,
@@ -130,20 +131,19 @@ function runExtensionInHome(
 }
 
 test("config locations fall back to Pi paths without the omp namespace", () => {
-	assert.equal(resolveConfigLocations(undefined), PI_CONFIG_LOCATIONS);
-	assert.equal(resolveConfigLocations({}), PI_CONFIG_LOCATIONS);
-	assert.equal(resolveConfigLocations({ pi: {} }), PI_CONFIG_LOCATIONS);
-	assert.equal(
+	const pi = piConfigLocations();
+	assert.deepEqual(resolveConfigLocations(undefined), pi);
+	assert.deepEqual(resolveConfigLocations({}), pi);
+	assert.deepEqual(resolveConfigLocations({ pi: {} }), pi);
+	assert.deepEqual(
 		resolveConfigLocations({ pi: { getAgentDir: "not a function" } }),
-		PI_CONFIG_LOCATIONS,
+		pi,
 	);
-	assert.equal(PI_CONFIG_LOCATIONS.runtime, "pi");
-	assert.equal(PI_CONFIG_LOCATIONS.globalConfigPath, PI_GLOBAL_SETTINGS[0]);
-	assert.deepEqual(PI_CONFIG_LOCATIONS.legacyGlobalConfigPaths, [
-		PI_LEGACY_GLOBAL_SETTINGS,
-	]);
-	assert.deepEqual(PI_CONFIG_LOCATIONS.projectConfigDirs, [".pi"]);
-	assert.equal(PI_CONFIG_LOCATIONS.logRoot, undefined);
+	assert.equal(pi.runtime, "pi");
+	assert.equal(pi.globalConfigPath, piGlobalSettingsPaths()[0]);
+	assert.deepEqual(pi.legacyGlobalConfigPaths, [piLegacyGlobalSettingsPath()]);
+	assert.deepEqual(pi.projectConfigDirs, [".pi"]);
+	assert.equal(pi.logRoot, undefined);
 });
 
 test("config locations use omp's agent directory", () => {
@@ -155,20 +155,20 @@ test("config locations use omp's agent directory", () => {
 	assert.equal(locations.logRoot, join(agentDir, "automode/logs"));
 	assert.deepEqual(locations.projectConfigDirs, [".omp", ".pi"]);
 	assert.deepEqual(locations.legacyGlobalConfigPaths, [
-		...PI_GLOBAL_SETTINGS,
-		PI_LEGACY_GLOBAL_SETTINGS,
+		...piGlobalSettingsPaths(DEFAULT_PI_AGENT_DIR),
+		piLegacyGlobalSettingsPath(DEFAULT_PI_AGENT_DIR),
 	]);
 });
 
 test("config locations fall back to Pi paths when getAgentDir is unusable", () => {
-	assert.equal(
+	assert.deepEqual(
 		resolveConfigLocations({ pi: { getAgentDir: () => { throw new Error("boom"); } } }),
-		PI_CONFIG_LOCATIONS,
+		piConfigLocations(),
 	);
 	for (const value of ["", "relative/agent", undefined, 42]) {
-		assert.equal(
+		assert.deepEqual(
 			resolveConfigLocations({ pi: { getAgentDir: () => value } }),
-			PI_CONFIG_LOCATIONS,
+			piConfigLocations(),
 			String(value),
 		);
 	}
@@ -488,6 +488,7 @@ test("omp inspection reports the agent-directory config path and log root", asyn
 				dir,
 				join(agentDir, "automode/logs"),
 				new Date("2026-08-21T12:00:00.000Z"),
+				".ndjson",
 			),
 		);
 		assert.match(details.logFile, new RegExp(`^${join(agentDir, "automode/logs").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
@@ -508,6 +509,23 @@ test("an explicit logRoot option wins over the omp log root", async () => {
 	});
 });
 
+test("omp session logs do not end in .jsonl, so OMP's Agent Hub does not list them as subagents", async () => {
+	await withTempDir("omp-automode-subagent-log-", async (dir) => {
+		const fake = ompPi(join(dir, "agent"));
+		createPiAutomode({
+			loadConfig: () => baseConfig({ log: { enabled: true, classifierIo: false } }),
+			classifyAction: async () => ({ decision: "block", tier: "soft_deny", reason: "mock block" }),
+		})(fake.pi);
+		const subagentDir = join(dir, "sessions/root");
+		mkdirSync(subagentDir, { recursive: true });
+		const ctx = createFakeCtx(fake.entries, { sessionFile: join(subagentDir, "Worker.jsonl") });
+		await fake.emit("session_start", { type: "session_start" }, ctx);
+		await fake.emit("tool_call", { toolName: "bash", input: { command: "npm publish" } }, ctx);
+
+		assert.deepEqual(readdirSync(subagentDir), ["Worker-pi-automode.ndjson"]);
+	});
+});
+
 test("Pi inspection keeps the Pi global path and log root", async () => {
 	const fake = createFakePi();
 	createPiAutomode({ loadConfig: () => baseConfig() })(fake.pi);
@@ -517,7 +535,7 @@ test("Pi inspection keeps the Pi global path and log root", async () => {
 		"call", { action: "config" }, undefined, undefined, ctx,
 	);
 	assert.equal(output.details.configSources.runtime, "pi");
-	assert.equal(output.details.configSources.global, PI_GLOBAL_SETTINGS[0]);
+	assert.equal(output.details.configSources.global, piGlobalSettingsPaths()[0]);
 	assert.ok(
 		(output.details.logFile as string).startsWith(
 			join(os.homedir(), ".pi/agent/extensions/pi-automode/logs"),

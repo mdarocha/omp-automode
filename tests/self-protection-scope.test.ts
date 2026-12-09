@@ -8,7 +8,7 @@ import {
 	DEFAULT_ALLOW,
 	DEFAULT_HARD_DENY,
 	LOADED_EXTENSION_PATHS,
-	PI_GLOBAL_SETTINGS,
+	piGlobalSettingsPaths,
 	buildClassifierPrompt,
 	createPiAutomode,
 	defaultClassifyAction,
@@ -116,7 +116,7 @@ test("the classifier prompt lists the active controls", () => {
 	const withoutPolicy = withEnvPolicy(undefined, () =>
 		buildClassifierPrompt(baseConfig(), describeActiveControls("/work/proj")));
 	assert.match(withoutPolicy, /PI_AUTOMODE_SETTINGS_JSON is not set/);
-	assert.ok(withoutPolicy.includes(PI_GLOBAL_SETTINGS[0]!));
+	assert.ok(withoutPolicy.includes(piGlobalSettingsPaths()[0]!));
 });
 
 test("the prompt keeps the self-protection scope when users replace hard_deny", () => {

@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { sessionEvidenceSources, type SessionEvidenceSource } from "./session-tree.ts";
-import { safeJson, truncateMiddle } from "./utils.ts";
+import { isPlainObject, safeJson, truncateMiddle } from "./utils.ts";
 
 const MAX_USER_ENTRY_TOKENS = 1000;
 const MAX_TOOL_ENTRY_TOKENS = 1000;
@@ -71,8 +71,41 @@ function askAnswer(result: unknown): AskAnswer[] {
   return parts.length > 0 ? [{ question: result.question, answer: parts.join("; ") }] : [];
 }
 
+/** OMP form result: one answer per named control, user notes keyed by control name. */
+type AskFormResult = {
+  answers: Array<{ name: string; question: string; answer: string }>;
+  notes?: Array<{ name: string; text: string }>;
+  timedOut?: boolean;
+};
+
+function isAskFormResult(value: unknown): value is AskFormResult {
+  return isPlainObject(value) && Array.isArray(value.answers) &&
+    value.answers.every((answer) =>
+      isPlainObject(answer) && typeof answer.name === "string" &&
+      typeof answer.question === "string" && typeof answer.answer === "string"
+    ) &&
+    (value.notes === undefined || Array.isArray(value.notes) &&
+      value.notes.every((note) =>
+        isPlainObject(note) && typeof note.name === "string" && typeof note.text === "string"
+      )) &&
+    (value.timedOut === undefined || typeof value.timedOut === "boolean");
+}
+
+function formAnswers(result: AskFormResult): AskAnswer[] {
+  // On timeout OMP submits the form's preselected values, which the agent chose.
+  if (result.timedOut === true) return [];
+  return result.answers.flatMap(({ name, question, answer }) => {
+    const parts = answer.trim() ? [answer.trim()] : [];
+    for (const note of result.notes ?? []) {
+      if (note.name === name && note.text.trim()) parts.push(`note: ${note.text.trim()}`);
+    }
+    return parts.length > 0 ? [{ question, answer: parts.join("; ") }] : [];
+  });
+}
+
 /** Extract the answers a user gave in an OMP ask result's structured details. */
 export function askAnswersFromDetails(details: unknown): AskAnswer[] {
+  if (isAskFormResult(details)) return formAnswers(details);
   if (
     typeof details === "object" && details !== null && !Array.isArray(details) &&
     "results" in details && Array.isArray(details.results)

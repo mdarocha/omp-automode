@@ -142,6 +142,30 @@ test("multi-question ask answers keep user answers and exclude timeout auto-sele
 	]);
 });
 
+test("OMP form ask answers reach classifier evidence with the user's notes", async () => {
+	const recorded = await recordAskAnswer({
+		answers: [
+			{ name: "edit", question: QUESTION, answer: "Approve scoped edits" },
+			{ name: "fixtures", question: "May I delete generated parser fixtures?", answer: "" },
+			{ name: "scope", question: "Which parser files may I modify?", answer: "Other: Only src/parser.ts and src/lexer.ts" },
+		],
+		notes: [{
+			name: "edit",
+			question: QUESTION,
+			option: "Approve scoped edits",
+			value: "approve",
+			text: "Keep the public API unchanged.",
+		}],
+	});
+	const evidence = transcript([...askTurn("ask-1"), askResult("ask-1"), ...recorded]);
+
+	assert.deepEqual(evidence.filter((entry) => entry.kind === "user"), [
+		{ kind: "user", content: "Inspect the parser and ask before editing." },
+		{ kind: "user", content: `${APPROVAL}; note: Keep the public API unchanged.` },
+		{ kind: "user", content: 'Answered ask question "Which parser files may I modify?": Other: Only src/parser.ts and src/lexer.ts' },
+	]);
+});
+
 test("ask answers do not count without a verified built-in user response", async (t: TestContext) => {
 	const cases: Array<{ name: string; entries: () => Promise<SessionEntry[]> }> = [
 		{
@@ -158,6 +182,17 @@ test("ask answers do not count without a verified built-in user response", async
 		{
 			name: "single timeout auto-selection",
 			entries: async () => [...askTurn("ask-1"), askResult("ask-1"), ...await recordAskAnswer(singleAnswer({ timedOut: true }))],
+		},
+		{
+			name: "form timeout submitting preselected values",
+			entries: async () => [
+				...askTurn("ask-1"),
+				askResult("ask-1"),
+				...await recordAskAnswer({
+					answers: [{ name: "edit", question: QUESTION, answer: "Approve scoped edits" }],
+					timedOut: true,
+				}),
+			],
 		},
 		{
 			name: "chat redirect",

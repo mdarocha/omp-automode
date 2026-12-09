@@ -4,10 +4,12 @@ import {
   GLOBAL_CONFIG_FILE_NAME,
   LOG_DIR_NAME,
   OMP_GLOBAL_DATA_DIR_NAME,
+  OMP_LOG_EXTENSION,
   OMP_PROJECT_DIR,
-  PI_GLOBAL_SETTINGS,
-  PI_LEGACY_GLOBAL_SETTINGS,
+  DEFAULT_PI_AGENT_DIR,
   PI_PROJECT_DIR,
+  piGlobalSettingsPaths,
+  piLegacyGlobalSettingsPath,
 } from "./constants.ts";
 
 export type ConfigRuntime = "pi" | "omp";
@@ -25,14 +27,19 @@ export type ConfigLocations = {
   projectConfigDirs: string[];
   /** Log root for sessions without a session directory. Undefined selects the Pi default. */
   logRoot?: string;
+  /** Log file extension. Undefined selects the Pi default. */
+  logExtension?: string;
 };
 
-export const PI_CONFIG_LOCATIONS: ConfigLocations = {
-  runtime: "pi",
-  globalConfigPath: PI_GLOBAL_SETTINGS[0] ?? "",
-  legacyGlobalConfigPaths: [PI_LEGACY_GLOBAL_SETTINGS],
-  projectConfigDirs: [PI_PROJECT_DIR],
-};
+/** Pi locations below the effective Pi agent directory, resolved at call time. */
+export function piConfigLocations(): ConfigLocations {
+  return {
+    runtime: "pi",
+    globalConfigPath: piGlobalSettingsPaths()[0] ?? "",
+    legacyGlobalConfigPaths: [piLegacyGlobalSettingsPath()],
+    projectConfigDirs: [PI_PROJECT_DIR],
+  };
+}
 
 /** Build omp locations below an agent directory. */
 export function ompConfigLocations(agentDir: string): ConfigLocations {
@@ -42,12 +49,17 @@ export function ompConfigLocations(agentDir: string): ConfigLocations {
     runtime: "omp",
     agentDir,
     globalConfigPath,
+    // Pi's own files, from before the move to omp. Always the default Pi
+    // agent directory: `PI_CODING_AGENT_DIR` and `getAgentDir()` describe the
+    // running host here, not a Pi install.
     legacyGlobalConfigPaths: [
-      ...PI_GLOBAL_SETTINGS,
-      PI_LEGACY_GLOBAL_SETTINGS,
+      ...piGlobalSettingsPaths(DEFAULT_PI_AGENT_DIR),
+      piLegacyGlobalSettingsPath(DEFAULT_PI_AGENT_DIR),
     ].filter((path) => path !== globalConfigPath),
     projectConfigDirs: [OMP_PROJECT_DIR, PI_PROJECT_DIR],
     logRoot: join(dataDir, LOG_DIR_NAME),
+    // OMP's Agent Hub lists every `*.jsonl` in a session's directory as a subagent.
+    logExtension: OMP_LOG_EXTENSION,
   };
 }
 
@@ -61,16 +73,16 @@ export function resolveConfigLocations(host: unknown): ConfigLocations {
   const getAgentDir = (host as { pi?: { getAgentDir?: unknown } } | undefined)
     ?.pi?.getAgentDir;
   if (typeof getAgentDir !== "function") {
-    return PI_CONFIG_LOCATIONS;
+    return piConfigLocations();
   }
   try {
     const agentDir: unknown = getAgentDir();
     if (typeof agentDir !== "string" || !isAbsolute(agentDir)) {
-      return PI_CONFIG_LOCATIONS;
+      return piConfigLocations();
     }
     return ompConfigLocations(resolve(agentDir));
   } catch {
-    return PI_CONFIG_LOCATIONS;
+    return piConfigLocations();
   }
 }
 
@@ -80,5 +92,5 @@ export function selectLegacyGlobalConfigPath(
 ): string {
   return locations.legacyGlobalConfigPaths.find((path) => existsSync(path)) ??
     locations.legacyGlobalConfigPaths[0] ??
-    PI_LEGACY_GLOBAL_SETTINGS;
+    piLegacyGlobalSettingsPath();
 }

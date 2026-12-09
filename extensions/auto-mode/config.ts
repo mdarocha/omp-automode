@@ -32,8 +32,8 @@ import {
   DEFAULT_SOFT_DENY_ACTION,
   HEADLESS_ASK_MODES,
   MAX_CLASSIFIER_TIMEOUT_MS,
-  PI_GLOBAL_SETTINGS,
-  PI_LEGACY_GLOBAL_SETTINGS,
+  piGlobalSettingsPaths,
+  piLegacyGlobalSettingsPath,
   PI_PROJECT_DIR,
   PROJECT_LOCAL_SETTINGS_FILE,
   PROJECT_SHARED_SETTINGS_FILE,
@@ -204,8 +204,8 @@ function globalConfigConflict(
 export function prepareGlobalConfig(
   options: PrepareGlobalConfigOptions = {},
 ): GlobalConfigPreparation {
-  const currentPath = options.currentPath ?? PI_GLOBAL_SETTINGS[0];
-  const legacyPath = options.legacyPath ?? PI_LEGACY_GLOBAL_SETTINGS;
+  const currentPath = options.currentPath ?? piGlobalSettingsPaths()[0];
+  const legacyPath = options.legacyPath ?? piLegacyGlobalSettingsPath();
   const currentExists = existsSync(currentPath);
   const legacyExists = existsSync(legacyPath);
   const unlinkFile = options.unlinkFile ?? unlinkSync;
@@ -1116,7 +1116,7 @@ function selectProjectSettingsPath(
 export function loadEffectiveConfigWithDiagnostics(
   cwd: string,
   projectTrusted = false,
-  globalSettingsPath = PI_GLOBAL_SETTINGS[0],
+  globalSettingsPath = piGlobalSettingsPaths()[0],
   projectConfigDirs: string[] = [PI_PROJECT_DIR],
   runtime: ConfigRuntime = "pi",
 ): ConfigLoadResult {
@@ -1208,7 +1208,7 @@ export function loadEffectiveConfigWithDiagnostics(
 export function loadEffectiveConfig(
   cwd: string,
   projectTrusted = false,
-  globalSettingsPath = PI_GLOBAL_SETTINGS[0],
+  globalSettingsPath = piGlobalSettingsPaths()[0],
   projectConfigDirs: string[] = [PI_PROJECT_DIR],
   runtime: ConfigRuntime = "pi",
 ): EffectiveConfig {
@@ -1246,7 +1246,7 @@ function readWritableSettingsFile(path: string): SettingsFile {
  */
 export function writeGlobalSetting(
   update: SettingUpdate,
-  path = PI_GLOBAL_SETTINGS[0],
+  path = piGlobalSettingsPaths()[0],
 ): void {
   const { key, value } = update;
   const removesKey = key === "classifierReasoningLevel" && value === undefined;
@@ -1282,7 +1282,7 @@ export function writeGlobalSetting(
 /** Persist the global default classifier model while preserving other settings. */
 export function writeGlobalClassifierModel(
   classifierModel: string,
-  path = PI_GLOBAL_SETTINGS[0],
+  path = piGlobalSettingsPaths()[0],
 ): void {
   writeGlobalSetting({ key: "classifierModel", value: classifierModel }, path);
 }

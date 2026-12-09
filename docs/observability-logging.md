@@ -49,6 +49,8 @@ Pi in-memory sessions have no session file or session directory. These sessions 
 
 Under OMP, the root is `<agentDir>/automode/logs/` instead.
 
+Under OMP, every log file ends in `.ndjson` instead of `.jsonl`, for example `<dir>/<id>-pi-automode.ndjson`. OMP's Agent Hub lists each `*.jsonl` file beside a session file as a subagent.
+
 The project directory uses the same `--path-with-dashes--` encoding as normal Pi session directories. The date partition uses UTC.
 
 A custom session manager can supply an absolute `sessionDir` without a session file. In this case, pi-automode continues to use that directory. Run `/automode config` to see the resolved path.

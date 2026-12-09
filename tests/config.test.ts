@@ -22,8 +22,8 @@ import {
 	DEFAULT_HARD_DENY,
 	DEFAULT_MAX_USER_TRANSCRIPT_TOKENS,
 	DEFAULT_SOFT_DENY,
-	PI_GLOBAL_SETTINGS,
-	PI_LEGACY_GLOBAL_SETTINGS,
+	piGlobalSettingsPaths,
+	piLegacyGlobalSettingsPath,
 	buildEffectiveConfigFromSources,
 	createPiAutomode,
 	loadEffectiveConfigWithDiagnostics,
@@ -61,10 +61,10 @@ test("automode exposes one read-only inspection tool", () => {
 
 test("global config path uses the extension data directory", () => {
 	assert.match(
-		PI_GLOBAL_SETTINGS[0] ?? "",
+		piGlobalSettingsPaths()[0] ?? "",
 		/\.pi\/agent\/extensions\/pi-automode\/config\.json$/,
 	);
-	assert.match(PI_LEGACY_GLOBAL_SETTINGS, /\.pi\/agent\/automode\.json$/);
+	assert.match(piLegacyGlobalSettingsPath(), /\.pi\/agent\/automode\.json$/);
 });
 
 test("importing the extension does not migrate global config", () => {

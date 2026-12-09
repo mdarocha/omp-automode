@@ -16,6 +16,7 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  DEFAULT_PI_AGENT_DIR,
   HOME,
   OMP_DEFAULT_AGENT_DIR,
   OMP_GLOBAL_DATA_DIR_NAME,
@@ -23,9 +24,9 @@ import {
   PATH_BEARING_TOOLS,
   PATH_LIST_DELIMITERS,
   PATH_SELECTOR_BOUNDARY,
-  PI_AGENT_DIR,
-  PI_GLOBAL_SETTINGS,
   PI_PROJECT_DIR,
+  piAgentDir,
+  piGlobalSettingsPaths,
   PROFILE_FILES,
   PROJECT_LOCAL_SETTINGS_FILE,
   PROJECT_SHARED_SETTINGS_FILE,
@@ -376,9 +377,13 @@ function isUnderRoot(normalized: string, root: string): boolean {
 }
 
 function isGlobalSafetyControlPath(normalized: string): boolean {
-  // Policy paths are symlink-resolved, so match the resolved Pi agent dir as well.
+  // Policy paths are symlink-resolved, so match each Pi agent dir in both its
+  // typed and resolved spelling. The effective directory follows
+  // `PI_CODING_AGENT_DIR` at call time; the default directory stays protected
+  // as well, so relocating the agent directory never unprotects it.
   const piAgentRoots = new Set(
-    [PI_AGENT_DIR, resolvePathForPolicy(PI_AGENT_DIR) ?? PI_AGENT_DIR]
+    [DEFAULT_PI_AGENT_DIR, piAgentDir()]
+      .flatMap((dir) => [dir, resolvePathForPolicy(dir) ?? dir])
       .map(normalizeProtectedPathForMatch),
   );
   for (const piAgentRoot of piAgentRoots) {
@@ -433,7 +438,7 @@ export function isLoadedExtensionPath(path: string): boolean {
 /** Describe the controls that are in force for a call made from `cwd`. */
 export function describeActiveControls(
   cwd: string,
-  globalConfigPaths: readonly string[] = PI_GLOBAL_SETTINGS,
+  globalConfigPaths: readonly string[] = piGlobalSettingsPaths(),
 ): ActiveControls {
   return {
     extensionPaths: [...LOADED_EXTENSION_PATHS],

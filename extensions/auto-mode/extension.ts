@@ -711,6 +711,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
             ctx.cwd,
             logRoot,
             now(),
+            locations.logExtension,
           ),
           diagnostics: modelVisibleConfigDiagnostics(configDiagnostics),
         };
@@ -1010,6 +1011,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           sessionId: ctx.sessionManager.getSessionId?.() ?? "unknown",
           logRoot,
           now: now(),
+          extension: locations.logExtension,
         }),
         decisionId: newDecisionId(),
         classifierModel: cfg.classifierModel,
@@ -1853,6 +1855,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           ctx.cwd,
           logRoot,
           now(),
+          locations.logExtension,
         );
         ctx.ui.notify(
           safeJson(
