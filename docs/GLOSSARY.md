@@ -12,7 +12,7 @@ The enforcement flow is the ordered pipeline that runs before each agent tool ca
 
 **`permissions.allow` tier** — A user-owned list of scoped tool patterns. A match skips classifier review after deterministic checks pass. An accepted `permissions.ask` rule disables this tier for the current call. The tier cannot override a denial or cover protected `write` and `edit` targets. See [ADR-001](adr/ADR-001-permission-precedence-and-trust-boundaries.md).
 
-**Read-only bypass** — The default allow tier for `read`, `grep`, `find`, and `ls`. Permission and deterministic checks run before this tier. `classifyReadOnlyTools` sends these calls to the classifier instead.
+**Read-only bypass** — The default allow tier for `read`, `grep`, `find`, and `ls`, and under OMP for the built-in `recall`, `reflect`, and `yield` tools. Permission and deterministic checks run before this tier. `classifyReadOnlyTools` sends these calls to the classifier instead.
 
 **Staged classifier** — A two-stage safety classifier. A conservative one-token filter controls access to an optional structured review. See [Fast stage](#enforcement-flow) and [Detailed stage](#enforcement-flow).
 
