@@ -35,13 +35,15 @@ import {
   agentIdOf,
   ASK_DIALOG_TITLE,
   askDialogMessage,
+  askDeadlineMs,
+  type AskTimeout,
   findAskingAncestor,
-  FORWARDED_ASK_TIMEOUT_MS,
   forwardedAskMessage,
   forwardedAskTitle,
   forwardedSoftDenyMessage,
   forwardedSoftDenyTitle,
   headlessAskNote,
+  MIN_FORWARDED_ASK_MS,
   registerAskSession,
   releaseAskSession,
   type SessionRecord,
@@ -50,8 +52,12 @@ import {
   SOFT_DENY_DENY,
   SOFT_DENY_DIALOG_TITLE,
   softDenyDialogMessage,
+  timedOutPhrase,
 } from "./ask-forwarding.ts";
-import { classifierCooldowns } from "./classifier-fallback.ts";
+import {
+  classifierCooldowns,
+  HOST_TIMEOUT_RESERVE_MS,
+} from "./classifier-fallback.ts";
 import {
   analyzeBash,
   type BashAnalysis,
@@ -99,7 +105,7 @@ import {
   resolveLogPath,
   type Logger,
 } from "./log.ts";
-import { loadOmpBridge } from "./omp.ts";
+import { getOmpBridge, loadOmpBridge } from "./omp.ts";
 import { automodeCompletions, type ModelChoice } from "./command-completions.ts";
 import { formatModelSpec, ROLE_SELECTOR_PREFIX } from "./model.ts";
 import { jevAvailable, jevSelectorChoices } from "./model-selector.ts";
@@ -183,7 +189,6 @@ import type {
   DecisionKind,
   DenialRecord,
   EffectiveConfig,
-  HeadlessAskMode,
   SettingUpdate,
 } from "./types.ts";
 import { safeJson, truncateMiddle, wasTruncated } from "./utils.ts";
@@ -306,30 +311,118 @@ const SOFT_DENY_CHOICES_UNREMEMBERED: readonly AskChoice[] = [
  * What asking the user came to. `choice` is the option picked in a select
  * dialog; a confirm has none. `no-ui` means no session that may be asked
  * has a UI, which `headlessAsk` decides; the caller words that block itself.
+ * `timed-out` carries what `timedOutPhrase` words.
  */
 type UserAnswer =
   | { status: "approved"; choice?: string }
   | { status: "declined"; choice?: string }
-  | { status: "timed-out" }
+  | ({ status: "timed-out" } & AskTimeout)
   | { status: "no-ui" }
   | { status: "error"; message: string };
 
-/** Show `dialog` in `ui`: a select when the dialog has choices and the UI offers one, else a confirm. An unlisted answer declines. */
+/**
+ * Dialog options beyond `signal`. OMP's selector counts `timeout` down, calls
+ * `onTimeout`, then picks the highlighted option. A key press restarts the
+ * countdown (`onTimeoutReset`). Pi knows `timeout` only.
+ */
+type DialogOptions = {
+  signal?: AbortSignal;
+  timeout?: number;
+  onTimeout?: () => void;
+  onTimeoutStart?: () => void;
+  onTimeoutReset?: () => void;
+  initialIndex?: number;
+};
+
+/**
+ * Show `dialog` in `ui`: a select when the dialog has choices and the UI offers one, else a confirm. An unlisted answer declines.
+ * With a `timeout` it opens on the declining choice, so a UI that picks the
+ * highlighted option at the deadline without saying so cannot approve.
+ */
 async function showDialog(
   ui: ExtensionContext["ui"],
   dialog: AskDialog,
-  signal: AbortSignal | undefined,
+  options: DialogOptions,
 ): Promise<{ approved: boolean; choice?: string }> {
-  if (dialog.choices && typeof ui.select === "function") {
+  const { choices } = dialog;
+  if (choices && typeof ui.select === "function") {
+    const declining = choices.findIndex(({ approves }) => !approves);
     const picked = await ui.select(
       `${dialog.title}\n\n${dialog.message}`,
-      dialog.choices.map(({ label }) => label),
-      { signal },
+      choices.map(({ label }) => label),
+      options.timeout === undefined || declining < 0
+        ? options
+        : { ...options, initialIndex: declining },
     );
-    const chosen = dialog.choices.find(({ label }) => label === picked);
+    const chosen = choices.find(({ label }) => label === picked);
     return { approved: chosen?.approves === true, choice: chosen?.label };
   }
-  return { approved: await ui.confirm(dialog.title, dialog.message, { signal }) };
+  return {
+    approved: await ui.confirm(
+      dialog.title,
+      dialog.message,
+      // The confirm lists Yes, No.
+      options.timeout === undefined ? options : { ...options, initialIndex: 1 },
+    ),
+  };
+}
+
+/** A non-approval this soon after the deadline is the UI's timeout, as for OMP's `ask` tool. */
+const TIMEOUT_DETECTION_TOLERANCE_MS = 1_000;
+
+/**
+ * Ask in the session's own UI. With a `timeoutMs` the dialog shows OMP's
+ * countdown, and a local timer closes it when the UI does not run one.
+ * Running out of time is never an approval, whatever the UI then picks.
+ */
+async function askOwnUi(
+  ui: ExtensionContext["ui"],
+  dialog: AskDialog,
+  signal: AbortSignal | undefined,
+  timeoutMs: number | undefined,
+): Promise<UserAnswer> {
+  if (timeoutMs === undefined) {
+    const { approved, choice } = await showDialog(ui, dialog, { signal });
+    return { status: approved ? "approved" : "declined", choice };
+  }
+  let timedOut = false;
+  let armedAt = Date.now();
+  let timer: NodeJS.Timeout | undefined;
+  const expiry = new AbortController();
+  const arm = () => {
+    clearTimeout(timer);
+    armedAt = Date.now();
+    timer = setTimeout(() => {
+      timedOut = true;
+      expiry.abort();
+    }, timeoutMs);
+  };
+  const timeout: AskTimeout = { seconds: Math.floor(timeoutMs / 1000), forwarded: false };
+  try {
+    arm();
+    const { approved, choice } = await showDialog(ui, dialog, {
+      signal: signal ? AbortSignal.any([signal, expiry.signal]) : expiry.signal,
+      timeout: timeoutMs,
+      onTimeout: () => {
+        timedOut = true;
+      },
+      onTimeoutStart: arm,
+      onTimeoutReset: arm,
+    });
+    if (!timedOut && !approved) {
+      const elapsed = Date.now() - armedAt;
+      timedOut = elapsed >= timeoutMs &&
+        elapsed <= timeoutMs + TIMEOUT_DETECTION_TOLERANCE_MS;
+    }
+    return timedOut
+      ? { status: "timed-out", ...timeout }
+      : { status: approved ? "approved" : "declined", choice };
+  } catch (error) {
+    if (timedOut) return { status: "timed-out", ...timeout };
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Append one `decision` entry with the call's timing, stage, agent, and failure details. */
@@ -822,44 +915,67 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
 
     /**
      * Ask the user: this session's own UI when it has one. Otherwise, with
-     * `headlessAsk: "parent"`, the nearest ancestor session that has one,
-     * within `FORWARDED_ASK_TIMEOUT_MS`. A failed or unanswered ask never
-     * approves.
+     * `headlessAsk: "parent"`, the nearest ancestor session that has one.
+     * The dialog ends after `askTimeoutSeconds`, else OMP's `ask.timeout`, and
+     * notifies the terminal as OMP's `ask` tool does. A dialog for a subagent
+     * also ends `HOST_TIMEOUT_RESERVE_MS` before the subagent's `tool_call`
+     * handler, which began at `startedAt`, would time out. A failed or
+     * unanswered ask never approves.
      */
     async function askUser(
       ctx: ExtensionContext,
-      headlessAsk: HeadlessAskMode,
+      cfg: EffectiveConfig,
+      startedAt: number,
       local: AskDialog,
-      forwarded: (agentId: string | undefined) => AskDialog,
+      forwarded: (agentId: string | undefined, waitMs: number | undefined) => AskDialog,
     ): Promise<UserAnswer> {
+      await loadOmpBridge();
+      const bridge = getOmpBridge();
+      const ompSeconds = bridge?.askTimeoutSeconds();
       if (ctx.hasUI) {
-        const { approved, choice } = await showDialog(ctx.ui, local, ctx.signal);
-        return { status: approved ? "approved" : "declined", choice };
+        const timeoutMs = askDeadlineMs(cfg.askTimeoutSeconds, ompSeconds);
+        bridge?.notifyAsk("Auto mode is waiting for your approval");
+        return await askOwnUi(ctx.ui, local, ctx.signal, timeoutMs);
       }
-      const ancestor = headlessAsk === "parent"
+      const ancestor = cfg.headlessAsk === "parent"
         ? findAskingAncestor(ctx)
         : undefined;
       if (!ancestor) {
         return { status: "no-ui" };
       }
+      // OMP does not pause the subagent's handler budget for a dialog in
+      // another session's UI, and the soft-deny queue and classifier already used some.
+      const budgetLeftMs = bridge
+        ? startedAt + bridge.toolCallTimeoutMs() - HOST_TIMEOUT_RESERVE_MS -
+          Date.now()
+        : undefined;
+      if (budgetLeftMs !== undefined && budgetLeftMs < MIN_FORWARDED_ASK_MS) {
+        return { status: "timed-out", seconds: 0, forwarded: true };
+      }
+      const timeoutMs = askDeadlineMs(cfg.askTimeoutSeconds, ompSeconds, budgetLeftMs);
+      const agentId = agentIdOf(ctx);
       const dialog = new AbortController();
       pendingAsks.add(dialog);
       let timedOut = false;
-      const deadline = setTimeout(() => {
+      const deadline = timeoutMs === undefined ? undefined : setTimeout(() => {
         timedOut = true;
         dialog.abort();
-      }, FORWARDED_ASK_TIMEOUT_MS);
+      }, timeoutMs);
       try {
-        const { title, message } = forwarded(agentIdOf(ctx));
+        const { title, message } = forwarded(agentId, timeoutMs);
+        bridge?.notifyAsk(`${agentId ?? "A subagent"} is waiting for your approval`);
+        // No native countdown: a key press restarts it, the handler budget keeps running.
         const { approved, choice } = await showDialog(
           ancestor.ui,
           { title, message, choices: local.choices },
-          ctx.signal ? AbortSignal.any([ctx.signal, dialog.signal]) : dialog.signal,
+          { signal: ctx.signal ? AbortSignal.any([ctx.signal, dialog.signal]) : dialog.signal },
         );
         if (approved) {
           return { status: "approved", choice };
         }
-        return { status: timedOut ? "timed-out" : "declined", choice };
+        return timedOut
+          ? { status: "timed-out", seconds: Math.floor(timeoutMs! / 1000), forwarded: true }
+          : { status: "declined", choice };
       } catch (error) {
         // Fail closed: an ancestor whose UI is gone cannot approve.
         return {
@@ -1127,14 +1243,15 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         }
         const answer = await askUser(
           ctx,
-          cfg.headlessAsk,
+          cfg,
+          logCtx.startedAt,
           {
             title: ASK_DIALOG_TITLE,
             message: askDialogMessage(pattern.raw, summary),
           },
-          (agentId) => ({
+          (agentId, waitMs) => ({
             title: forwardedAskTitle(agentId),
-            message: forwardedAskMessage(pattern.raw, summary),
+            message: forwardedAskMessage(pattern.raw, summary, waitMs),
           }),
         );
         if (answer.status === "no-ui") {
@@ -1155,7 +1272,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           return blockAsk(
             `${
               answer.status === "timed-out"
-                ? `No answer from the parent session within ${FORWARDED_ASK_TIMEOUT_MS / 1000}s for permissions.ask`
+                ? `${timedOutPhrase(answer)} for permissions.ask`
                 : "Declined permissions.ask"
             }: ${pattern.raw}${embeddedNote(target)}${
               matchedCommand ? `; matched command: ${matchedCommand}` : ""
@@ -1567,7 +1684,8 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           const ask = async (): Promise<UserAnswer> => {
             const answer = await askUser(
               ctx,
-              cfg.headlessAsk,
+              cfg,
+              logCtx.startedAt,
               {
                 title: SOFT_DENY_DIALOG_TITLE,
                 message: softDenyDialogMessage(
@@ -1580,7 +1698,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
                   ? SOFT_DENY_CHOICES
                   : SOFT_DENY_CHOICES_UNREMEMBERED,
               },
-              (agentId) => ({
+              (agentId, waitMs) => ({
                 title: forwardedSoftDenyTitle(agentId),
                 message: forwardedSoftDenyMessage(
                   agentId,
@@ -1588,6 +1706,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
                   event.toolName,
                   summary,
                   decision.reason,
+                  waitMs,
                 ),
               }),
             );
@@ -1640,9 +1759,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           } else if (outcome.status === "declined") {
             reason = `${base}. User declined when asked for approval.`;
           } else if (outcome.status === "timed-out") {
-            reason = `${base}. No answer from the parent session within ${
-              FORWARDED_ASK_TIMEOUT_MS / 1000
-            }s when asked for approval.`;
+            reason = `${base}. ${timedOutPhrase(outcome)} when asked for approval.`;
           } else if (outcome.status === "error") {
             reason = `${base}. Could not ask the parent session for approval: ${outcome.message}`;
           }

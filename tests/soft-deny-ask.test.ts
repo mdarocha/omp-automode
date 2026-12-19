@@ -10,7 +10,6 @@ import {
 	DEFAULT_SOFT_DENY_ACTION,
 	type ClassifyResult,
 	type EffectiveConfig,
-	FORWARDED_ASK_TIMEOUT_MS,
 	parseToolPattern,
 	type SoftDenyAction,
 	validateSettingsFile,
@@ -283,7 +282,7 @@ test("an allowed classifier verdict is not put to the user", async () => {
 
 test("a headless subagent forwards the soft denial to its parent's UI and names itself", async () => {
 	const main = await startSession({ name: "fwd" });
-	const worker = await startWorker("fwd");
+	const worker = await startWorker("fwd", { config: baseConfig({ askTimeoutSeconds: 25 }) });
 
 	const result = await worker.toolCall();
 
@@ -323,11 +322,11 @@ test("an unanswered forwarded soft-deny dialog closes at the deadline and blocks
 			return promise;
 		},
 	});
-	const worker = await startWorker("fwd-deadline");
+	const worker = await startWorker("fwd-deadline", { config: baseConfig({ askTimeoutSeconds: 25 }) });
 
 	const pending = worker.toolCall();
 	await nextTick();
-	t.mock.timers.tick(FORWARDED_ASK_TIMEOUT_MS);
+	t.mock.timers.tick(25_000);
 	const result = await pending;
 
 	assert.equal(dialogSignal?.aborted, true);

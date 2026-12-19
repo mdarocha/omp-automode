@@ -938,6 +938,7 @@ test("a forwarded dialog stores its approval in the subagent's session, not the 
 		name: "fwd/Worker",
 		hasUI: false,
 		parentSession: "/sessions/fwd.jsonl",
+		config: baseConfig({ askTimeoutSeconds: 25 }),
 	});
 
 	assert.equal(await worker.toolCall(), undefined);

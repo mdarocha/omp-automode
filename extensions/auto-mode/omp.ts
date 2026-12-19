@@ -52,6 +52,14 @@ export type OmpBridge = {
    * with a host error instead of returning its block.
    */
   toolCallTimeoutMs(): number;
+  /** OMP's `ask.timeout` in seconds, which its `ask` tool and `cfg://` approvals use; 0 disables it. */
+  askTimeoutSeconds(): number;
+  /**
+   * Raise OMP's "waiting for input" terminal notification, as its `ask` tool
+   * does, unless the user set `ask.notify` to `off`. `body` says who waits.
+   * Never throws: a terminal that cannot be notified is not an error.
+   */
+  notifyAsk(body: string): void;
 };
 
 let bridge: OmpBridge | undefined;

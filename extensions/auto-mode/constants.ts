@@ -387,6 +387,12 @@ export const HEADLESS_ASK_MODES: readonly HeadlessAskMode[] = ["parent", "classi
  */
 export const DEFAULT_HEADLESS_ASK: HeadlessAskMode = "parent";
 
+/**
+ * Largest `askTimeoutSeconds`: one day. Longer waits are what `0` (no deadline
+ * of its own) is for.
+ */
+export const MAX_ASK_TIMEOUT_SECONDS = 86_400;
+
 /** Accepted `softDenyAction` values; see `SoftDenyAction`. */
 export const SOFT_DENY_ACTIONS: readonly SoftDenyAction[] = ["ask", "block"];
 

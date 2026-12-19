@@ -69,6 +69,11 @@ export type AutoModeSettings = {
   allowInsideWorkingDirectory?: boolean;
   /** What a `permissions.ask` match does in a session without UI (default `parent`). */
   headlessAsk?: HeadlessAskMode;
+  /**
+   * Seconds an approval dialog (`permissions.ask`, soft denial) stays open before the call is blocked. `0` sets no deadline of its own. Unset follows OMP's `ask.timeout`, and a session without OMP has no deadline.
+   * A dialog shown for a subagent also ends before OMP's `tool_call` handler timeout, whatever this says.
+   */
+  askTimeoutSeconds?: number;
   /** When true, OMP's Agent Hub lists an `<agent>-automode` advisor entry per session (default false). */
   agentHub?: boolean;
   /** What a classifier `soft_deny` block does: ask the user or block (default `ask`). */
@@ -127,6 +132,8 @@ export type EffectiveConfig = {
   classifierTimeoutMs: number;
   allowInsideWorkingDirectory: boolean;
   headlessAsk: HeadlessAskMode;
+  /** `AutoModeSettings.askTimeoutSeconds`; `undefined` follows OMP's `ask.timeout`. */
+  askTimeoutSeconds?: number;
   agentHub: boolean;
   softDenyAction: SoftDenyAction;
   deniedPaths: string[];
