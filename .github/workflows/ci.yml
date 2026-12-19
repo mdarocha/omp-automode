@@ -38,7 +38,12 @@ jobs:
       - name: Check vendored unbash matches the pinned version
         run: |
           npm run vendor:unbash
-          git diff --exit-code -- extensions/vendor
+          # git diff alone misses a file the commit lacks, which shows up as untracked.
+          if [ -n "$(git status --porcelain -- extensions/vendor)" ]; then
+            git status --short -- extensions/vendor
+            git diff -- extensions/vendor
+            exit 1
+          fi
 
       - name: Test
         run: npm test
