@@ -241,6 +241,8 @@ The read-only tool set is:
 read, grep, find, ls
 ```
 
+Under OMP, the built-in `recall`, `reflect`, and `yield` tools take the same fast path. `recall` and `reflect` only query long-term memory, and `yield` only returns a result to the parent agent. An extension tool with one of these names does not qualify.
+
 Pi-automode still allows reads to protected paths.
 
 Two optional fields change the deterministic tier. `deniedPaths` blocks matching file-tool paths before classifier review or an allow tier.
@@ -249,7 +251,7 @@ Two optional fields change the deterministic tier. `deniedPaths` blocks matching
 
 Protected in-tree writes and edits do not use the local allow tier. They still reach the classifier.
 
-A `scheme://` path is not a filesystem path. Pi-automode splits file-tool paths into URL entries and filesystem entries before it resolves anything. Reads of built-in OMP schemes (`skill`, `local`, `artifact`, `omp`, `history`, `issue`, `pr`, `mr`, `agent`, `proc`, `mcp`, `xd`) are allowed locally and logged with kind `url-scheme`. Every other scheme, including `http`, `https`, `ssh`, and server-defined MCP resource schemes, reaches the classifier even when `classifyReadOnlyTools` is off. A write to `xd://<tool>` is allowed because OMP runs the named tool as a nested call that emits its own `tool_call`. A write to `local://` follows `allowInsideWorkingDirectory`. Writes to `proc://`, `agent://`, `ssh://`, and any other scheme reach the classifier.
+A `scheme://` path is not a filesystem path. Pi-automode splits file-tool paths into URL entries and filesystem entries before it resolves anything. Reads of built-in OMP schemes (`skill`, `local`, `artifact`, `omp`, `help`, `history`, `issue`, `pr`, `mr`, `agent`, `proc`, `mcp`, `xd`) are allowed locally and logged with kind `url-scheme`. Every other scheme, including `http`, `https`, `ssh`, and server-defined MCP resource schemes, reaches the classifier even when `classifyReadOnlyTools` is off. A write to `xd://<tool>` is allowed because OMP runs the named tool as a nested call that emits its own `tool_call`. A write to `local://` follows `allowInsideWorkingDirectory`. Writes to `proc://`, `agent://`, `ssh://`, and any other scheme reach the classifier.
 
 By default, both fields are off and `permissions.allow` is empty. Thus, every write and edit reaches the classifier.
 
