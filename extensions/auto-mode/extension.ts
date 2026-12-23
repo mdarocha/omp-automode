@@ -84,6 +84,7 @@ import {
   EVAL_TOOL,
   PATH_BEARING_TOOLS,
   MAX_TRACKED_BASH_CALLS,
+  NON_MUTATING_OMP_TOOLS,
   READ_ONLY_TOOLS,
   TOOL_COMMAND_CALL_ID,
 } from "./constants.ts";
@@ -1329,7 +1330,9 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       let readOnlyFastPath =
         !askRequiresClassifier &&
         !cfg.classifyReadOnlyTools &&
-        READ_ONLY_TOOLS.has(event.toolName);
+        (READ_ONLY_TOOLS.has(event.toolName) ||
+          (NON_MUTATING_OMP_TOOLS[event.toolName] === true &&
+            ownsBuiltinTool(event.toolName)));
 
       // `scheme://` entries are not filesystem paths. Judge them before any
       // path resolution so `xd://propose` is not read as `<cwd>/xd:/propose`.

@@ -47,6 +47,8 @@ test("default config allows built-in scheme reads locally and sends web, ssh and
 	});
 
 	assert.equal(await harness.call("read", { path: "skill://github" }), undefined);
+	assert.equal(await harness.call("read", { path: "help://eval/python" }), undefined);
+	assert.match(harness.lastReason, /^Read-only help:\/\/ resource/);
 	assert.equal(harness.classifierCalls, 0);
 
 	for (const [toolName, path] of [

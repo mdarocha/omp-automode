@@ -55,7 +55,7 @@ export type AutoModeSettings = {
   enabled?: boolean;
   classifierModel?: string;
   classifierReasoningLevel?: ClassifierReasoningLevel;
-  /** When true, read-only tools (read/grep/find/ls) are classified instead of auto-allowed. */
+  /** When true, read-only tools (read/grep/find/ls and OMP's recall/reflect/yield) are classified instead of auto-allowed. */
   classifyReadOnlyTools?: boolean;
   /** `staged` (default): one-token gate, then detailed review. `detailed`: detailed review only. `hybrid`: OMP judge first (OMP only), escalating to the detailed classifier. */
   classifierStrategy?: ClassifierStrategy;

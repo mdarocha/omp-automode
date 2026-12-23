@@ -288,6 +288,19 @@ export const PROFILE_FILES = new Set([
 
 export const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 
+/**
+ * OMP built-in tools that change nothing outside the agent's own session:
+ * `recall` and `reflect` only query long-term memory (`approval: "read"` in
+ * OMP), and `yield` only hands a result to the parent agent. They take the
+ * read-only fast path when the tool is OMP's own, not an extension tool of the
+ * same name. They carry no file path, so path gates do not apply.
+ */
+export const NON_MUTATING_OMP_TOOLS: Record<string, true> = {
+  recall: true,
+  reflect: true,
+  yield: true,
+};
+
 /** OMP 19.1+ id of a tool that a `bash` call ran as a command; group 1 is the bash call's id. */
 export const TOOL_COMMAND_CALL_ID = /^(.+):cmd:\d+$/;
 
@@ -337,13 +350,14 @@ export const XD_DEVICE_URL = /^xd:\/\/([^/?#]+)$/i;
 
 /**
  * Internal OMP schemes whose reads only return built-in or session-local
- * documents (docs, skills, artifacts, history, job output, forge issues).
+ * documents (help, docs, skills, artifacts, history, job output, forge issues).
  * Any other scheme, including `http(s)`, `ssh`, `cfg`, and server-defined MCP
  * resource schemes, reaches the classifier.
  */
 export const READ_ONLY_URL_SCHEMES: Record<string, true> = {
   agent: true,
   artifact: true,
+  help: true,
   history: true,
   issue: true,
   local: true,

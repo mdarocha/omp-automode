@@ -72,7 +72,7 @@ Protected files include:
 - wrapper files: `gradle-wrapper.properties` and `maven-wrapper.properties`
 - other control files: `.devcontainer.json`, `.ripgreprc`, `pyrightconfig.json`, and `.mcp.json`
 
-Read-only tools remain locally allowed after permission and deterministic checks. These tools are `read`, `grep`, `find`, and `ls`.
+Read-only tools remain locally allowed after permission and deterministic checks. These tools are `read`, `grep`, `find`, and `ls`. Under OMP, the built-in `recall`, `reflect`, and `yield` tools are allowed the same way because they only query memory or return a result.
 
 In the default configuration, all writes and edits require classification. The value `allowInsideWorkingDirectory: true` allows non-protected in-tree access locally.
 
