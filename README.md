@@ -176,7 +176,7 @@ When the TUI is available, the extension sets one compact status segment:
 |---|---|
 | `<icon> auto` | Auto mode is on. |
 | `<icon> auto · 2 blocked` | On, and 2 actions were blocked in this session (permission rule, hard-deny, or classifier). `/automode reset` clears the count. |
-| `<icon> checking…` | A classifier call is in flight. The previous text returns when it finishes. |
+| `<icon> checking…` | A classifier call is in flight and no [badge](#badges-on-tool-calls-omp) shows it. The previous text returns when it finishes. |
 | `<icon> off` | Disabled through configuration or `/automode off`. |
 
 On OMP the icon is the theme's shield glyph (`cmd.shield`) for the active symbol preset, or `icon.auto` when the preset has no shield (ascii). Pi themes have no icons, so the extension uses `●`. Use `/automode status` for the full counters.
@@ -195,6 +195,23 @@ statusLine:
 ```
 
 OMP strips colors from statuses shown in the bar, so the text carries all of the meaning.
+
+### Badges on tool calls (OMP)
+
+Auto mode can also mark the tool call itself. OMP keeps this behind a setting that is off by default:
+
+```yaml
+# ~/.omp/agent/config.yml
+extensionRenderers:
+  transcriptPresenters: true
+```
+
+| Badge under the call | Meaning |
+|---|---|
+| `<icon> checking…` | The classifier is reviewing the call. It has not run yet. |
+| `<icon> blocked · <reason>` | The call did not run. This replaces the text written for the model and the separate warning. Expand the call to see the full result. |
+
+Allowed calls keep their normal card. The badges work in Tern and in plain terminals. A focused subagent's view does not show them, because OMP draws its own cards there. With `display.toolActivity: hidden` the warning and the status text stay, since the calls are not visible.
 
 ## Agent Hub (OMP)
 

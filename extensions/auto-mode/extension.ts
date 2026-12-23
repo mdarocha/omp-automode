@@ -56,6 +56,7 @@ import {
   HOST_TIMEOUT_RESERVE_MS,
 } from "./classifier-fallback.ts";
 import { type HeldCall, HeldCalls } from "./held-calls.ts";
+import { ToolCallBadges } from "./tool-call-badges.ts";
 import {
   analyzeBash,
   type BashAnalysis,
@@ -159,6 +160,7 @@ import {
   pushDenial,
   restoreState,
   STATE_ENTRY,
+  FALLBACK_STATUS_ICON,
   statusIcon,
   statusLine,
   type StatusTheme,
@@ -276,6 +278,7 @@ export type PiAutomodeOptions = {
 type LogCtx = {
   logger: Logger;
   decisionId: string;
+  toolCallId?: string;
   classifierModel?: string;
   reasoning: ClassifierReasoningLog;
   /** When the tool call reached the hook, for `durationMs`. */
@@ -574,8 +577,6 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
     let enabledOverride: EnabledOverride = {};
     let sessionRegistration: SessionRegistration | undefined;
     let loadedContext = "";
-    /** Classifier calls awaiting a model response; parallel tool calls can overlap. */
-    let classifierCallsInFlight = 0;
     let hubEntry: HubEntry | undefined;
     let globalConfigNoticeShown = false;
     let sessionRecord: SessionRecord | undefined;
@@ -616,6 +617,8 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       source: "session-start" | "first-use",
     ): void {
       modelRegistry = ctx.modelRegistry;
+      // `ToolCallBadges` reads it synchronously.
+      void loadOmpBridge();
       loadResult = loadConfigWithDiagnostics(ctx.cwd, projectIsTrusted(ctx));
       config = loadResult.config;
       configDiagnostics = loadResult.diagnostics;
@@ -734,14 +737,22 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       pi.appendEntry(APPROVALS_ENTRY, snapshotAnswers(softDenyAnswers));
     }
 
+    let icon = FALLBACK_STATUS_ICON;
+    const badges = new ToolCallBadges(pi, {
+      icon: () => icon,
+      denial: (toolCallId) => state.recentDenials.find((denial) => denial.toolCallId === toolCallId),
+      checkSeen: updateUi,
+    });
+
     function updateUi(ctx: ExtensionContext): void {
       if (!ctx.hasUI) return;
+      icon = statusIcon(ctx.ui.theme as StatusTheme | undefined);
       const cfg = effectiveConfig();
       const text = statusLine(
         cfg,
         state,
-        statusIcon(ctx.ui.theme as StatusTheme | undefined),
-        classifierCallsInFlight > 0,
+        icon,
+        badges.hasUnseenCheck(),
       );
       ctx.ui.setStatus(
         "pi-automode",
@@ -860,7 +871,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       state.lastDecision = "block";
       state.lastReason = denial.reason;
       state.lastDecisionKind = denial.kind;
-      pushDenial(state, denial);
+      pushDenial(state, { ...denial, toolCallId: logCtx.toolCallId });
       if (
         (denial.kind === "classifier" || denial.kind === "classifier-unavailable") &&
         logCtx.failure
@@ -887,10 +898,11 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         reason: denial.reason,
       });
       if (ctx.hasUI) {
-        ctx.ui.notify(
-          `Auto mode blocked ${denial.toolName}: ${denial.reason}`,
-          "warning",
-        );
+        badges.markBlocked(ctx, logCtx.toolCallId, () =>
+          ctx.ui.notify(
+            `Auto mode blocked ${denial.toolName}: ${denial.reason}`,
+            "warning",
+          ));
       }
       return {
         block: true,
@@ -1150,6 +1162,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           extension: locations.logExtension,
         }),
         decisionId: newDecisionId(),
+        toolCallId: event.toolCallId,
         classifierModel: cfg.classifierModel,
         reasoning: classifierReasoningForConfig(cfg.classifierReasoningLevel),
         startedAt,
@@ -1620,7 +1633,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         );
       }
 
-      classifierCallsInFlight += 1;
+      const stopChecking = badges.startChecking(ctx, event.toolCallId);
       let decision: ClassifyResult;
       try {
         updateUi(ctx);
@@ -1646,8 +1659,8 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           describeActiveControls(ctx.cwd, [globalConfig.activePath]),
         );
       } finally {
-        classifierCallsInFlight -= 1;
         hubEntry?.classifyFinished();
+        stopChecking();
         updateUi(ctx);
       }
       noteClassifierResult(decision, logCtx);

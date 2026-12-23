@@ -170,6 +170,7 @@ export type AutoModeState = {
 
 export type DenialRecord = {
   timestamp: number;
+  toolCallId?: string;
   toolName: string;
   reason: string;
   action: string;
