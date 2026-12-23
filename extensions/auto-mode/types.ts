@@ -71,7 +71,6 @@ export type AutoModeSettings = {
   headlessAsk?: HeadlessAskMode;
   /**
    * Seconds an approval dialog (`permissions.ask`, soft denial) stays open before the call is blocked. `0` sets no deadline of its own. Unset follows OMP's `ask.timeout`, and a session without OMP has no deadline.
-   * A dialog shown for a subagent also ends before OMP's `tool_call` handler timeout, whatever this says.
    */
   askTimeoutSeconds?: number;
   /** When true, OMP's Agent Hub lists an `<agent>-automode` advisor entry per session (default false). */
@@ -195,7 +194,8 @@ export type DecisionKind =
   | "url-scheme"
   | "tool-command"
   | "soft-deny-approved"
-  | "soft-deny-remembered";
+  | "soft-deny-remembered"
+  | "ask-pending";
 
 /**
  * Why a classifier call failed closed. `rate-limit`, `timeout`, `auth`,

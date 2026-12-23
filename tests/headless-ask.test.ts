@@ -123,7 +123,6 @@ test("a headless subagent forwards permissions.ask to its parent's UI and names 
 	assert.match(main.confirms[0]!.title, /Worker/);
 	assert.match(main.confirms[0]!.message, /Rule: bash\(git push\*\)/);
 	assert.match(main.confirms[0]!.message, /git push origin feature/);
-	assert.match(main.confirms[0]!.message, /waits 25 seconds for an answer/);
 	assert.equal(worker.classifierCalls.length, 1);
 });
 

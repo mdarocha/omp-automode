@@ -38,12 +38,9 @@ import {
   askDeadlineMs,
   type AskTimeout,
   findAskingAncestor,
-  forwardedAskMessage,
   forwardedAskTitle,
-  forwardedSoftDenyMessage,
   forwardedSoftDenyTitle,
   headlessAskNote,
-  MIN_FORWARDED_ASK_MS,
   registerAskSession,
   releaseAskSession,
   type SessionRecord,
@@ -58,6 +55,7 @@ import {
   classifierCooldowns,
   HOST_TIMEOUT_RESERVE_MS,
 } from "./classifier-fallback.ts";
+import { type HeldCall, HeldCalls } from "./held-calls.ts";
 import {
   analyzeBash,
   type BashAnalysis,
@@ -106,7 +104,7 @@ import {
   resolveLogPath,
   type Logger,
 } from "./log.ts";
-import { getOmpBridge, loadOmpBridge } from "./omp.ts";
+import { loadOmpBridge } from "./omp.ts";
 import { automodeCompletions, type ModelChoice } from "./command-completions.ts";
 import { formatModelSpec, ROLE_SELECTOR_PREFIX } from "./model.ts";
 import { jevAvailable, jevSelectorChoices } from "./model-selector.ts";
@@ -372,22 +370,24 @@ async function showDialog(
 const TIMEOUT_DETECTION_TOLERANCE_MS = 1_000;
 
 /**
- * Ask in the session's own UI. With a `timeoutMs` the dialog shows OMP's
- * countdown, and a local timer closes it when the UI does not run one.
- * Running out of time is never an approval, whatever the UI then picks.
+ * Ask in `ui`. With a `timeoutMs` the dialog shows OMP's countdown, and a
+ * local timer closes it when the UI does not run one. Running out of time is
+ * never an approval, whatever the UI then picks. `forwarded` says that `ui`
+ * belongs to an ancestor session.
  */
-async function askOwnUi(
+async function askInUi(
   ui: ExtensionContext["ui"],
   dialog: AskDialog,
   signal: AbortSignal | undefined,
   timeoutMs: number | undefined,
+  forwarded: boolean,
 ): Promise<UserAnswer> {
   if (timeoutMs === undefined) {
     const { approved, choice } = await showDialog(ui, dialog, { signal });
     return { status: approved ? "approved" : "declined", choice };
   }
   let timedOut = false;
-  let armedAt = Date.now();
+  let armedAt: number | undefined;
   let timer: NodeJS.Timeout | undefined;
   const expiry = new AbortController();
   const arm = () => {
@@ -398,9 +398,12 @@ async function askOwnUi(
       expiry.abort();
     }, timeoutMs);
   };
-  const timeout: AskTimeout = { seconds: Math.floor(timeoutMs / 1000), forwarded: false };
+  const timeout: AskTimeout = { seconds: Math.floor(timeoutMs / 1000), forwarded };
   try {
-    arm();
+    // A dialog queued behind another one starts its time when it is shown.
+    if (!(ui as { timeoutStartsOnPresentation?: boolean }).timeoutStartsOnPresentation) {
+      arm();
+    }
     const { approved, choice } = await showDialog(ui, dialog, {
       signal: signal ? AbortSignal.any([signal, expiry.signal]) : expiry.signal,
       timeout: timeoutMs,
@@ -410,7 +413,7 @@ async function askOwnUi(
       onTimeoutStart: arm,
       onTimeoutReset: arm,
     });
-    if (!timedOut && !approved) {
+    if (!timedOut && !approved && armedAt !== undefined) {
       const elapsed = Date.now() - armedAt;
       timedOut = elapsed >= timeoutMs &&
         elapsed <= timeoutMs + TIMEOUT_DETECTION_TOLERANCE_MS;
@@ -458,13 +461,17 @@ function appendDecision(
   });
 }
 
-/** Append ccusage-compatible usage and optional classifier I/O entries. */
-function logClassifierIo(decision: ClassifyResult, log: LogCtx): void {
+/** Note what the classifier did for the call's decision entry. */
+function noteClassifierResult(decision: ClassifyResult, log: LogCtx): void {
   log.failure = decision.failure;
   log.classifierStage = decision.io?.attempts.at(-1)?.stage ?? decision.failure?.stage;
   log.resolvedModel = decision.io?.model;
   if (decision.reasoning) log.reasoning = decision.reasoning;
   if (decision.io) log.reasoning = decision.io.reasoning;
+}
+
+/** Append ccusage-compatible usage and optional classifier I/O entries. */
+function logClassifierIo(decision: ClassifyResult, log: LogCtx): void {
   if (!log.logger.enabled || !decision.io) return;
 
   for (const attempt of decision.io.attempts) {
@@ -574,6 +581,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
     let sessionRecord: SessionRecord | undefined;
     // Dialogs this session has open in an ancestor's UI, closed on shutdown.
     const pendingAsks = new Set<AbortController>();
+    const heldCalls = new HeldCalls();
     // How the per-session state above was set up. OMP never emits
     // `session_start` for `/tan` clones, so a session that gets a hook call
     // first is initialised by `ensureSession` instead.
@@ -916,27 +924,22 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
 
     /**
      * Ask the user: this session's own UI when it has one. Otherwise, with
-     * `headlessAsk: "parent"`, the nearest ancestor session that has one.
-     * The dialog ends after `askTimeoutSeconds`, else OMP's `ask.timeout`, and
-     * notifies the terminal as OMP's `ask` tool does. A dialog for a subagent
-     * also ends `HOST_TIMEOUT_RESERVE_MS` before the subagent's `tool_call`
-     * handler, which began at `startedAt`, would time out. A failed or
-     * unanswered ask never approves.
+     * `headlessAsk: "parent"`, the nearest ancestor session that has one,
+     * under the title that `forwardedTitle` gives. The dialog ends after
+     * `askTimeoutSeconds`, else OMP's `ask.timeout`, and notifies the terminal
+     * as OMP's `ask` tool does. A failed or unanswered ask never approves.
      */
     async function askUser(
       ctx: ExtensionContext,
       cfg: EffectiveConfig,
-      startedAt: number,
-      local: AskDialog,
-      forwarded: (agentId: string | undefined, waitMs: number | undefined) => AskDialog,
+      dialog: AskDialog,
+      forwardedTitle: (agentId: string | undefined) => string,
     ): Promise<UserAnswer> {
-      await loadOmpBridge();
-      const bridge = getOmpBridge();
-      const ompSeconds = bridge?.askTimeoutSeconds();
+      const bridge = await loadOmpBridge();
+      const timeoutMs = askDeadlineMs(cfg.askTimeoutSeconds, bridge?.askTimeoutSeconds());
       if (ctx.hasUI) {
-        const timeoutMs = askDeadlineMs(cfg.askTimeoutSeconds, ompSeconds);
         bridge?.notifyAsk("Auto mode is waiting for your approval");
-        return await askOwnUi(ctx.ui, local, ctx.signal, timeoutMs);
+        return await askInUi(ctx.ui, dialog, ctx.signal, timeoutMs, false);
       }
       const ancestor = cfg.headlessAsk === "parent"
         ? findAskingAncestor(ctx)
@@ -944,39 +947,18 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       if (!ancestor) {
         return { status: "no-ui" };
       }
-      // OMP does not pause the subagent's handler budget for a dialog in
-      // another session's UI, and the soft-deny queue and classifier already used some.
-      const budgetLeftMs = bridge
-        ? startedAt + bridge.toolCallTimeoutMs() - HOST_TIMEOUT_RESERVE_MS -
-          Date.now()
-        : undefined;
-      if (budgetLeftMs !== undefined && budgetLeftMs < MIN_FORWARDED_ASK_MS) {
-        return { status: "timed-out", seconds: 0, forwarded: true };
-      }
-      const timeoutMs = askDeadlineMs(cfg.askTimeoutSeconds, ompSeconds, budgetLeftMs);
       const agentId = agentIdOf(ctx);
-      const dialog = new AbortController();
-      pendingAsks.add(dialog);
-      let timedOut = false;
-      const deadline = timeoutMs === undefined ? undefined : setTimeout(() => {
-        timedOut = true;
-        dialog.abort();
-      }, timeoutMs);
+      const closing = new AbortController();
+      pendingAsks.add(closing);
       try {
-        const { title, message } = forwarded(agentId, timeoutMs);
         bridge?.notifyAsk(`${agentId ?? "A subagent"} is waiting for your approval`);
-        // No native countdown: a key press restarts it, the handler budget keeps running.
-        const { approved, choice } = await showDialog(
+        return await askInUi(
           ancestor.ui,
-          { title, message, choices: local.choices },
-          { signal: ctx.signal ? AbortSignal.any([ctx.signal, dialog.signal]) : dialog.signal },
+          { ...dialog, title: forwardedTitle(agentId) },
+          ctx.signal ? AbortSignal.any([ctx.signal, closing.signal]) : closing.signal,
+          timeoutMs,
+          true,
         );
-        if (approved) {
-          return { status: "approved", choice };
-        }
-        return timedOut
-          ? { status: "timed-out", seconds: Math.floor(timeoutMs! / 1000), forwarded: true }
-          : { status: "declined", choice };
       } catch (error) {
         // Fail closed: an ancestor whose UI is gone cannot approve.
         return {
@@ -984,9 +966,46 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           message: error instanceof Error ? error.message : String(error),
         };
       } finally {
-        clearTimeout(deadline);
-        pendingAsks.delete(dialog);
+        pendingAsks.delete(closing);
       }
+    }
+
+    /**
+     * How long a handler that began at `startedAt` can still wait for the
+     * user, or `undefined` for no limit. OMP pauses the `tool_call` timeout
+     * for a dialog in the handler's own session, but not for one in another
+     * session's UI.
+     */
+    async function answerTimeLeft(
+      ctx: ExtensionContext,
+      startedAt: number,
+    ): Promise<number | undefined> {
+      const bridge = ctx.hasUI ? undefined : await loadOmpBridge();
+      return bridge &&
+        Math.max(0, startedAt + bridge.toolCallTimeoutMs() - HOST_TIMEOUT_RESERVE_MS - Date.now());
+    }
+
+    /** End a call whose question is still open: the agent repeats it to get the answer. */
+    function awaitRepeat(
+      ctx: ExtensionContext,
+      toolName: string,
+      summary: string,
+      logCtx: LogCtx,
+    ): { block: true; reason: string } {
+      const kind = "ask-pending";
+      const reason = "The user has not answered yet; the dialog stays open";
+      state.lastDecision = "block";
+      state.lastReason = reason;
+      state.lastDecisionKind = kind;
+      persist();
+      updateUi(ctx);
+      hubEntry?.decided("block", toolName, summary);
+      appendDecision(ctx, logCtx, { tool: toolName, summary, kind, outcome: "block", reason });
+      return {
+        block: true,
+        reason:
+          `[pi-automode] The tool did not run yet. This is not a denial: the user has not answered the approval dialog for this call, and the dialog stays open in the parent session. To wait for the answer, repeat exactly the same ${toolName} call with the same arguments. The repeat waits on the open dialog and does not ask again. Until it runs, do not claim success, change the call, or attempt an equivalent workaround. Independent work can come first.`,
+      };
     }
 
     /** Run `run` once the soft-deny dialogs queued before it have settled. */
@@ -1100,7 +1119,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       return undefined;
     });
 
-    async function evaluateToolCall(event: ToolCallEvent, ctx: ExtensionContext) {
+    async function evaluateToolCall(event: ToolCallEvent, ctx: ExtensionContext, held: HeldCall) {
       // Enforcement order:
       // 1. permission deny/ask rules,
       // 2. deterministic hard-deny checks that never consult the model,
@@ -1242,19 +1261,23 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
           classifierNotes.push(headlessAskNote(pattern.raw));
           continue;
         }
-        const answer = await askUser(
-          ctx,
-          cfg,
-          logCtx.startedAt,
-          {
-            title: ASK_DIALOG_TITLE,
-            message: askDialogMessage(pattern.raw, summary),
-          },
-          (agentId, waitMs) => ({
-            title: forwardedAskTitle(agentId),
-            message: forwardedAskMessage(pattern.raw, summary, waitMs),
-          }),
+        const answer = await held.ask(
+          `permissions.ask:${pattern.raw}`,
+          () =>
+            askUser(
+              ctx,
+              cfg,
+              {
+                title: ASK_DIALOG_TITLE,
+                message: askDialogMessage(pattern.raw, summary),
+              },
+              forwardedAskTitle,
+            ),
+          await answerTimeLeft(ctx, startedAt),
         );
+        if (answer === undefined) {
+          return awaitRepeat(ctx, event.toolName, summary, logCtx);
+        }
         if (answer.status === "no-ui") {
           return blockAsk(
             `Matched permissions.ask (${pattern.raw})${embeddedNote(target)}${
@@ -1602,7 +1625,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       try {
         updateUi(ctx);
         hubEntry?.classifyStarted(event.toolName, summary);
-        decision = await classify(
+        decision = held.decision ?? await classify(
           ctx,
           cfg,
           serializeClassifierAction(event.toolName, input),
@@ -1627,7 +1650,8 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         hubEntry?.classifyFinished();
         updateUi(ctx);
       }
-      logClassifierIo(decision, logCtx);
+      noteClassifierResult(decision, logCtx);
+      if (!held.decision) logClassifierIo(decision, logCtx);
       if (decision.decision === "allow") {
         state.classifierAllowed += 1;
         if (bashAnalysis !== undefined && event.toolCallId) {
@@ -1645,7 +1669,9 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
 
       if (decision.failure) {
         // The classifier could not decide: not a policy denial, so the
-        // classifier-denied counter stays unchanged.
+        // classifier-denied counter stays unchanged. A retry of the call must
+        // not ask the user again for what they already approved.
+        held.keep = askRequiresClassifier;
         return block(ctx, {
           timestamp: Date.now(),
           toolName: event.toolName,
@@ -1658,7 +1684,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
       // Counts the classifier's verdict, so a soft denial that the user then
       // approves is still a classifier denial. `blockedActions` counts only the
       // calls that were actually blocked.
-      state.classifierDenied += 1;
+      if (!held.decision) state.classifierDenied += 1;
 
       // Only a `soft_deny` can be escalated. A hard deny, and a block with no
       // tier, never reach the user.
@@ -1688,7 +1714,6 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
             const answer = await askUser(
               ctx,
               cfg,
-              logCtx.startedAt,
               {
                 title: SOFT_DENY_DIALOG_TITLE,
                 message: softDenyDialogMessage(
@@ -1701,17 +1726,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
                   ? SOFT_DENY_CHOICES
                   : SOFT_DENY_CHOICES_UNREMEMBERED,
               },
-              (agentId, waitMs) => ({
-                title: forwardedSoftDenyTitle(agentId),
-                message: forwardedSoftDenyMessage(
-                  agentId,
-                  scope,
-                  event.toolName,
-                  summary,
-                  decision.reason,
-                  waitMs,
-                ),
-              }),
+              forwardedSoftDenyTitle,
             );
             // Stored before the next queued dialog runs, so it can reuse the answer.
             if (rememberable) {
@@ -1730,8 +1745,15 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
             }
             return answer;
           };
-          const outcome = remembered() ??
-            await inSoftDenyTurn(async () => remembered() ?? await ask());
+          held.decision = decision;
+          const outcome = await held.ask(
+            "soft-deny",
+            async () => remembered() ?? await inSoftDenyTurn(async () => remembered() ?? await ask()),
+            await answerTimeLeft(ctx, startedAt),
+          );
+          if (outcome === undefined) {
+            return awaitRepeat(ctx, event.toolName, summary, logCtx);
+          }
           if (
             outcome === "approved" ||
             (typeof outcome === "object" && outcome.status === "approved")
@@ -1779,8 +1801,14 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
 
     pi.on("tool_call", async (event, ctx) => {
       narrowedSearchInputs.delete(event.toolCallId);
-      const result = await evaluateToolCall(event, ctx);
-      if (result !== undefined) return result;
+      const key = HeldCalls.key(event.toolName, event.input as Record<string, unknown>, ctx.cwd);
+      const held = heldCalls.claim(key);
+      try {
+        const result = await evaluateToolCall(event, ctx, held);
+        if (result !== undefined) return result;
+      } finally {
+        heldCalls.release(key, held);
+      }
       const revised = narrowedSearchInputs.get(event.toolCallId);
       // OMP runs the call with the returned `input`; the field is OMP-only.
       return revised

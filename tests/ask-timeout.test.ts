@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as nextTick } from "node:timers/promises";
 import {
@@ -11,6 +11,7 @@ import {
 	type OmpBridge,
 	parseToolPattern,
 	setOmpBridgeForTesting,
+	SOFT_DENY_ALLOW_ONCE,
 	SOFT_DENY_ALLOW_SESSION,
 	SOFT_DENY_DENY,
 	validateSettingsFile,
@@ -30,6 +31,7 @@ type DialogOptions = {
 	signal?: AbortSignal;
 	timeout?: number;
 	onTimeout?: () => void;
+	onTimeoutStart?: () => void;
 	onTimeoutReset?: () => void;
 	initialIndex?: number;
 };
@@ -68,6 +70,7 @@ async function startSession(options: {
 	config?: EffectiveConfig;
 	classifier?: (action: string) => ClassifyResult;
 	respond?: Respond;
+	timeoutStartsOnPresentation?: boolean;
 }) {
 	const fake = createFakePi();
 	createPiAutomode({
@@ -85,6 +88,7 @@ async function startSession(options: {
 		hasUI,
 		ui: {
 			...createFakeCtx().ui,
+			timeoutStartsOnPresentation: options.timeoutStartsOnPresentation,
 			confirm: async (title: string, message: string, dialogOptions: DialogOptions = {}) => {
 				const dialog = { title: `${title}\n\n${message}`, choices: [], options: dialogOptions };
 				dialogs.push(dialog);
@@ -101,6 +105,8 @@ async function startSession(options: {
 	await emit("session_start", { type: "session_start" });
 	return {
 		dialogs,
+		emit,
+		state: () => fake.entries.filter((entry) => entry.customType === "pi-automode-state").at(-1)?.data,
 		toolCall: async (call: { toolName: string; input: unknown } = CALL) =>
 			await emit("tool_call", call) as ToolCallResult,
 	};
@@ -121,16 +127,12 @@ test.afterEach(() => {
 
 // ---------------------------------------------------------------- the deadline
 
-test("askTimeoutSeconds beats OMP's ask.timeout, 0 means none, and a forwarded dialog is capped by its budget", () => {
+test("askTimeoutSeconds beats OMP's ask.timeout, and 0 means none", () => {
 	assert.equal(askDeadlineMs(undefined, undefined), undefined);
 	assert.equal(askDeadlineMs(undefined, 45), 45_000);
 	assert.equal(askDeadlineMs(20, 45), 20_000);
 	assert.equal(askDeadlineMs(0, 45), undefined);
 	assert.equal(askDeadlineMs(undefined, 0), undefined);
-	assert.equal(askDeadlineMs(undefined, undefined, 27_000), 27_000);
-	assert.equal(askDeadlineMs(0, 45, 27_000), 27_000);
-	assert.equal(askDeadlineMs(120, undefined, 27_000), 27_000);
-	assert.equal(askDeadlineMs(10, undefined, 27_000), 10_000);
 });
 
 test("askTimeoutSeconds is a whole number of seconds, accepted in user config only", () => {
@@ -304,75 +306,122 @@ test("a decline before the deadline stays a decline", async () => {
 
 // ---------------------------------------------------------------- the forwarded dialog
 
-test("a forwarded dialog ends before OMP's tool_call timeout and says how long the subagent waits", async (t) => {
+const STILL_OPEN = /dialog stays open in the parent session.*repeat exactly the same bash call/;
+
+/** A dialog that the test answers with `answer`; it closes unanswered when its signal aborts. */
+function heldDialog() {
+	const { promise, resolve } = Promise.withResolvers<string | undefined>();
+	const respond: Respond = ({ options }) => {
+		options.signal?.addEventListener("abort", () => resolve(undefined), { once: true });
+		return promise;
+	};
+	return { respond, answer: resolve };
+}
+
+function askRule() {
+	const rule = parseToolPattern("bash(git push*)");
+	assert.ok(rule);
+	return rule;
+}
+
+/** A subagent whose first call ran out of handler time while `dialog` stays open in the parent. */
+async function startPending(
+	t: TestContext,
+	name: string,
+	options: Partial<Parameters<typeof startSession>[0]> = {},
+	bridge: BridgeOptions = {},
+) {
 	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-	installBridge({ toolCallTimeoutMs: 30_000 });
-	let dialogSignal: AbortSignal | undefined;
-	const main = await startSession({
-		name: "fwd-budget",
-		respond: (dialog) => {
-			dialogSignal = dialog.options.signal;
-			return unanswered(dialog);
+	installBridge({ toolCallTimeoutMs: 30_000, ...bridge });
+	const dialog = heldDialog();
+	const main = await startSession({ name, respond: dialog.respond });
+	let classified = 0;
+	const worker = await startWorker(name, {
+		...options,
+		classifier: (action) => {
+			classified += 1;
+			return options.classifier?.(action) ?? SOFT_DENY;
 		},
 	});
-	const worker = await startWorker("fwd-budget");
-
-	const pending = worker.toolCall();
+	const first = worker.toolCall();
 	await nextTick();
-	assert.match(main.dialogs[0]?.title ?? "", /Worker/);
 	// OMP's 30 s minus the 3 s that auto mode keeps back.
-	assert.match(main.dialogs[0]?.title ?? "", /waits 27 seconds for an answer/);
-	t.mock.timers.tick(26_999);
-	assert.equal(dialogSignal?.aborted, false);
-	t.mock.timers.tick(1);
-	const result = await pending;
+	t.mock.timers.tick(27_000);
+	return { main, worker, dialog, first: await first, classified: () => classified };
+}
 
-	assert.equal(dialogSignal?.aborted, true);
-	assert.equal(result?.block, true);
-	assert.match(result?.reason ?? "", /No answer from the parent session within 27s when asked for approval/);
+test("a forwarded dialog outlives OMP's tool_call timeout and the refusal asks for the same call again", async (t) => {
+	const { main, first } = await startPending(t, "fwd-open");
+
+	assert.equal(first?.block, true);
+	assert.match(first?.reason ?? "", STILL_OPEN);
+	assert.doesNotMatch(first?.reason ?? "", /Report the block/);
+	assert.equal(main.dialogs[0]?.options.signal?.aborted, false);
 });
 
-test("a forwarded dialog gets the budget that the classifier left, and OMP's raised timeout lengthens it", async (t) => {
-	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-	installBridge({ toolCallTimeoutMs: 90_000 });
-	const main = await startSession({ name: "fwd-left", respond: unanswered });
-	const worker = await startWorker("fwd-left", {
-		classifier: () => {
-			t.mock.timers.tick(5_000);
-			return SOFT_DENY;
-		},
+test("a repeated call joins the open dialog and runs once the user approves", async (t) => {
+	const { main, worker, dialog, classified } = await startPending(t, "fwd-join");
+
+	const repeat = worker.toolCall();
+	await nextTick();
+	dialog.answer(SOFT_DENY_ALLOW_ONCE);
+
+	assert.equal(await repeat, undefined);
+	assert.equal(main.dialogs.length, 1);
+	assert.equal(classified(), 1);
+});
+
+test("an answer given between two calls settles the next one, once", async (t) => {
+	const { main, worker, dialog, classified } = await startPending(t, "fwd-between");
+	dialog.answer(SOFT_DENY_ALLOW_ONCE);
+	await nextTick();
+
+	assert.equal(await worker.toolCall(), undefined);
+	assert.equal(classified(), 1);
+
+	// "Allow this time" covered that call only.
+	await worker.toolCall();
+	assert.equal(classified(), 2);
+	assert.equal(main.dialogs.length, 2);
+});
+
+test("a late decline blocks the repeated call", async (t) => {
+	const { worker, dialog } = await startPending(t, "fwd-late-deny");
+	dialog.answer(SOFT_DENY_DENY);
+	await nextTick();
+
+	assert.match((await worker.toolCall())?.reason ?? "", /User declined/);
+});
+
+test("an open dialog answers for the identical call only", async (t) => {
+	const { worker, dialog, classified } = await startPending(t, "fwd-other", {
+		classifier: () => ({ ...SOFT_DENY, approvalScope: undefined }),
 	});
-
-	const pending = worker.toolCall();
+	dialog.answer(SOFT_DENY_ALLOW_ONCE);
 	await nextTick();
-	assert.match(main.dialogs[0]?.title ?? "", /waits 82 seconds for an answer/);
-	t.mock.timers.tick(82_000);
-	assert.match((await pending)?.reason ?? "", /within 82s/);
+
+	await worker.toolCall({ toolName: "bash", input: { command: "git push --force origin main" } });
+	assert.equal(classified(), 2);
 });
 
-test("a forwarded dialog follows ask.timeout and askTimeoutSeconds when they are shorter than the budget", async (t) => {
-	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-	installBridge({ toolCallTimeoutMs: 90_000, askTimeoutSeconds: 10 });
-	const main = await startSession({ name: "fwd-omp", respond: unanswered });
-	const viaOmp = await startWorker("fwd-omp");
-	const pendingOmp = viaOmp.toolCall();
-	await nextTick();
-	assert.match(main.dialogs[0]?.title ?? "", /waits 10 seconds/);
-	t.mock.timers.tick(10_000);
-	assert.match((await pendingOmp)?.reason ?? "", /within 10s/);
+test("ask.timeout bounds a forwarded dialog across calls, whatever OMP's tool_call timeout is", async (t) => {
+	const { main, worker, first } = await startPending(t, "fwd-deadline", {}, { askTimeoutSeconds: 40 });
+	assert.match(first?.reason ?? "", STILL_OPEN);
+	assert.equal(main.dialogs[0]?.options.timeout, 40_000);
 
-	const viaConfig = await startWorker("fwd-omp", { config: baseConfig({ askTimeoutSeconds: 20 }) });
-	const pendingConfig = viaConfig.toolCall();
+	const repeat = worker.toolCall();
 	await nextTick();
-	assert.match(main.dialogs[1]?.title ?? "", /waits 20 seconds/);
-	t.mock.timers.tick(20_000);
-	assert.match((await pendingConfig)?.reason ?? "", /within 20s/);
+	t.mock.timers.tick(13_000);
+	const result = await repeat;
+
+	assert.equal(main.dialogs[0]?.options.signal?.aborted, true);
+	assert.match(result?.reason ?? "", /No answer from the parent session within 40s when asked for approval/);
 });
 
-test("a forwarded dialog is not opened when the subagent's budget is spent", async (t) => {
+test("a forwarded dialog opens even when the classifier used up the handler's time", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
 	installBridge({ toolCallTimeoutMs: 30_000 });
-	const main = await startSession({ name: "fwd-spent" });
+	const main = await startSession({ name: "fwd-spent", respond: unanswered });
 	const worker = await startWorker("fwd-spent", {
 		classifier: () => {
 			t.mock.timers.tick(29_000);
@@ -380,29 +429,85 @@ test("a forwarded dialog is not opened when the subagent's budget is spent", asy
 		},
 	});
 
-	const result = await worker.toolCall();
+	const pending = worker.toolCall();
+	await nextTick();
+	t.mock.timers.tick(0);
 
-	assert.equal(main.dialogs.length, 0);
-	assert.equal(result?.block, true);
-	assert.match(result?.reason ?? "", /No time was left to ask the parent session/);
+	assert.match((await pending)?.reason ?? "", STILL_OPEN);
+	assert.equal(main.dialogs.length, 1);
 });
 
-test("permissions.ask in a subagent uses the same deadline", async (t) => {
+test("a deadline counts from when the UI presents the dialog, not from when it was queued", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-	installBridge({ toolCallTimeoutMs: 30_000 });
-	const rule = parseToolPattern("bash(git push*)");
-	assert.ok(rule);
-	const main = await startSession({ name: "fwd-ask", respond: unanswered });
-	const worker = await startWorker("fwd-ask", { config: baseConfig({ permissionAsk: [rule] }) });
+	installBridge({ toolCallTimeoutMs: 90_000, askTimeoutSeconds: 10 });
+	const main = await startSession({
+		name: "fwd-queued",
+		respond: unanswered,
+		timeoutStartsOnPresentation: true,
+	});
+	const worker = await startWorker("fwd-queued");
 
 	const pending = worker.toolCall();
 	await nextTick();
-	assert.match(main.dialogs[0]?.title ?? "", /Worker/);
-	t.mock.timers.tick(27_000);
-	const result = await pending;
+	t.mock.timers.tick(20_000);
+	assert.equal(main.dialogs[0]?.options.signal?.aborted, false);
+	main.dialogs[0]?.options.onTimeoutStart?.();
+	t.mock.timers.tick(10_000);
 
-	assert.equal(result?.block, true);
-	assert.match(result?.reason ?? "", /No answer from the parent session within 27s for permissions\.ask: bash\(git push\*\)/);
+	assert.match((await pending)?.reason ?? "", /within 10s/);
+});
+
+test("permissions.ask in a subagent waits across calls and then goes to the classifier", async (t) => {
+	const { main, worker, dialog, first, classified } = await startPending(t, "fwd-ask", {
+		config: baseConfig({ permissionAsk: [askRule()] }),
+		classifier: () => ({ decision: "allow", tier: "none", reason: "fine" }),
+	});
+	assert.match(first?.reason ?? "", STILL_OPEN);
+	assert.equal(classified(), 0);
+	dialog.answer("yes");
+	await nextTick();
+
+	assert.equal(await worker.toolCall(), undefined);
+	assert.equal(main.dialogs.length, 1);
+	assert.equal(classified(), 1);
+});
+
+test("an approved permissions.ask survives the wait for a soft-deny dialog of the same call", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	installBridge({ toolCallTimeoutMs: 30_000 });
+	const softDeny = heldDialog();
+	const main = await startSession({
+		name: "fwd-both",
+		respond: (dialog) => dialog.choices.length === 0 ? "yes" : softDeny.respond(dialog),
+	});
+	const worker = await startWorker("fwd-both", { config: baseConfig({ permissionAsk: [askRule()] }) });
+
+	const first = worker.toolCall();
+	await nextTick();
+	t.mock.timers.tick(27_000);
+	assert.match((await first)?.reason ?? "", STILL_OPEN);
+	softDeny.answer(SOFT_DENY_ALLOW_ONCE);
+	await nextTick();
+
+	assert.equal(await worker.toolCall(), undefined);
+	assert.equal(main.dialogs.length, 2);
+});
+
+test("a call that waits for an answer is logged as ask-pending and not counted as a denial", async (t) => {
+	const { worker } = await startPending(t, "fwd-kind");
+
+	const state = worker.state();
+	assert.equal(state.lastDecisionKind, "ask-pending");
+	assert.equal(state.blockedActions, 0);
+	assert.equal(state.recentDenials.length, 0);
+});
+
+test("shutting down the subagent closes a dialog that no call is waiting on", async (t) => {
+	const { main, worker } = await startPending(t, "fwd-shutdown");
+
+	await worker.emit("session_shutdown", { type: "session_shutdown" });
+
+	assert.equal(main.dialogs[0]?.options.signal?.aborted, true);
 });
 
 // ---------------------------------------------------------------- notifications

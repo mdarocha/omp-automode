@@ -294,7 +294,6 @@ test("a headless subagent forwards the soft denial to its parent's UI and names 
 	assert.match(dialog.title, /Worker/);
 	assert.match(dialog.message, new RegExp(SOFT_REASON));
 	assert.match(dialog.message, /git push origin main/);
-	assert.match(dialog.message, /Worker waits 25 seconds for an answer/);
 	assert.equal(worker.state().lastDecisionKind, APPROVED_KIND);
 });
 
