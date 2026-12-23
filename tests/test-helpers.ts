@@ -250,8 +250,9 @@ export async function setupHookTest(options: {
 	classifier?: () => Promise<ClassificationDecision>;
 	ctx?: ReturnType<typeof createFakeCtx>;
 	analyze?: typeof analyzeBash;
+	fake?: ReturnType<typeof createFakePi>;
 } = {}) {
-	const fake = createFakePi();
+	const fake = options.fake ?? createFakePi();
 	let classifierCalls = 0;
 	const classifierHints: Array<ClassifyHints | undefined> = [];
 	const classifier = options.classifier ?? (async () => ({ decision: "allow", tier: "none", reason: "test allow" }));

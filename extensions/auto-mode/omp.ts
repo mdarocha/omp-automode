@@ -52,6 +52,8 @@ export type OmpBridge = {
    * with a host error instead of returning its block.
    */
   toolCallTimeoutMs(): number;
+  /** Whether the transcript shows tool calls (`display.toolActivity` other than `hidden`). */
+  showsToolActivity(): boolean;
   /** OMP's `ask.timeout` in seconds, which its `ask` tool and `cfg://` approvals use; 0 disables it. */
   askTimeoutSeconds(): number;
   /**

@@ -37,6 +37,7 @@ const TOOL_CALL_TIMEOUT_SETTING = "extensionHandlers.toolCallTimeoutMs";
 const OMP_TOOL_CALL_TIMEOUT_MS = 30_000;
 const ASK_TIMEOUT_SETTING = "ask.timeout";
 const ASK_NOTIFY_SETTING = "ask.notify";
+const TOOL_ACTIVITY_SETTING = "display.toolActivity";
 
 /**
  * Models that the user's `retry.fallbackChains` add behind `anchor`, in OMP's
@@ -105,6 +106,10 @@ export const ompBridge: OmpBridge = {
     return typeof value === "number" && Number.isFinite(value) && value > 0
       ? value
       : OMP_TOOL_CALL_TIMEOUT_MS;
+  },
+
+  showsToolActivity() {
+    return lookup(TOOL_ACTIVITY_SETTING)?.get(settings) !== "hidden";
   },
 
   askTimeoutSeconds() {

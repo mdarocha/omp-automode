@@ -65,8 +65,10 @@ export function agentIdentity(ctx: ExtensionContext): AgentIdentity | undefined 
 /** Icon for themes that expose no glyphs, such as Pi's. */
 export const FALLBACK_STATUS_ICON = "●";
 
-/** The slice of an OMP theme used to pick the status icon. Pi themes have neither field. */
+/** The slice of an OMP theme used to pick the status icon. Pi themes have none of these fields. */
 export type StatusTheme = {
+  symbols?: { symbol?(key: string): string };
+  /** Older OMP versions expose the glyphs as `cmd` and `icon` instead of `symbols`. */
   cmd?: { shield?: string };
   icon?: { auto?: string };
 };
@@ -76,7 +78,9 @@ export type StatusTheme = {
  * preset leaves it empty, so fall back to `icon.auto`, then to a plain glyph.
  */
 export function statusIcon(theme: StatusTheme | undefined): string {
-  return theme?.cmd?.shield || theme?.icon?.auto || FALLBACK_STATUS_ICON;
+  const glyph = (key: string) => theme?.symbols?.symbol?.(key);
+  return glyph("cmd.shield") || theme?.cmd?.shield ||
+    glyph("icon.auto") || theme?.icon?.auto || FALLBACK_STATUS_ICON;
 }
 
 /**
