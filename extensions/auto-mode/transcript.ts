@@ -3,6 +3,8 @@ import { sessionEvidenceSources, type SessionEvidenceSource } from "./session-tr
 import { isPlainObject, safeJson, truncateMiddle } from "./utils.ts";
 
 const MAX_USER_ENTRY_TOKENS = 1000;
+/** Smallest share a human message is cut to before the oldest ones are dropped instead. */
+const MIN_HUMAN_ENTRY_TOKENS = 200;
 const MAX_TOOL_ENTRY_TOKENS = 1000;
 const MAX_RECENT_TOOL_ENTRIES = 40;
 const CHARS_PER_APPROX_TOKEN = 4;
@@ -274,6 +276,25 @@ function collectTranscriptEntries(
   return entries;
 }
 
+/**
+ * The largest per-message cap at which messages of these sizes fit in
+ * `available` tokens together, within the entry limits. Short messages, where
+ * approvals and revocations usually are, stay whole while long ones shrink.
+ */
+function humanEntryCap(sizes: number[], available: number): number {
+  let left = available;
+  let cap = MAX_USER_ENTRY_TOKENS;
+  for (const [index, size] of sizes.toSorted((a, b) => a - b).entries()) {
+    const share = Math.floor(left / (sizes.length - index));
+    if (size > share) {
+      cap = share;
+      break;
+    }
+    left -= size;
+  }
+  return Math.min(MAX_USER_ENTRY_TOKENS, Math.max(MIN_HUMAN_ENTRY_TOKENS, cap));
+}
+
 function selectUserEntries(
   entries: TranscriptEntry[],
   maxTokens: number,
@@ -317,7 +338,7 @@ function selectUserEntries(
   let usedTokens = 0;
   let truncated = false;
 
-  const include = (index: number, reserved = 0): void => {
+  const include = (index: number, reserved = 0, cap = entryCap(index)): void => {
     if (selectedEntries.has(index)) return;
     const entry = users[index];
     if (!entry) return;
@@ -325,7 +346,7 @@ function selectUserEntries(
     if (available <= 0) return;
     const result = truncateToTokenCap(
       entry.text,
-      Math.min(entryCap(index), available),
+      Math.min(cap, available),
     );
     selectedEntries.set(index, { ...entry, text: result.text });
     usedTokens += approximateTokenCount(result.text);
@@ -337,6 +358,15 @@ function selectUserEntries(
   for (const index of anchors) {
     reservedTokens -= reservations.get(index) ?? 0;
     include(index, reservedTokens);
+  }
+  const otherHumans = humans.filter((index) => !anchors.has(index));
+  const humanCap = humanEntryCap(
+    otherHumans.map((index) => Math.min(MAX_USER_ENTRY_TOKENS, approximateTokenCount(users[index]!.text))),
+    maxTokens - usedTokens,
+  );
+  // Strictly newest first: a hole could keep an approval and lose its revocation.
+  for (const index of otherHumans.toReversed()) {
+    include(index, 0, humanCap);
   }
   for (let index = users.length - 2; index > 0; index -= 1) {
     include(index);
