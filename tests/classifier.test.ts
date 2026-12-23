@@ -1578,6 +1578,68 @@ test("classifyWithRetry reports a thrown attempt via onAttempt and fails closed"
 	assert.equal(attempts[0]?.response, undefined);
 });
 
+const userTurn = (content: string, attribution?: "agent") => ({
+	type: "message",
+	message: { role: "user", content, ...(attribution ? { attribution } : {}) },
+});
+
+test("long pasted messages shrink before a short approval or revocation is dropped", () => {
+	const paste = (name: string) => `${name} start ${"x".repeat(8_000)} ${name} end`;
+	const transcript = buildClassifierTranscript(
+		createFakeCtx([
+			userTurn("First brief"),
+			userTurn("You may delete the staging bucket"),
+			userTurn("But never touch the prod bucket"),
+			...["p1", "p2", "p3", "p4", "p5"].map((name) => userTurn(paste(name))),
+			userTurn("Continue"),
+		]),
+		{ maxUserTokens: 3_000, maxToolTokens: 500 },
+	);
+
+	assert.match(transcript, /You may delete the staging bucket/);
+	assert.match(transcript, /But never touch the prod bucket/);
+	for (const name of ["p1", "p2", "p3", "p4", "p5"]) {
+		assert.match(transcript, new RegExp(`${name} start`));
+		assert.match(transcript, new RegExp(`${name} end`));
+	}
+	const contents = transcript.split("\n").map((line) => (JSON.parse(line) as { content?: string }).content ?? "");
+	assert.ok(contents.reduce((sum, text) => sum + Math.ceil(text.length / 4), 0) <= 3_000);
+	assert.match(transcript, /\{"kind":"omitted"\}$/);
+});
+
+test("messages too many to fit at the smallest size drop from the oldest, so no approval outlives a later revocation", () => {
+	const filler = (name: string) => `${name} ${"x".repeat(8_000)}`;
+	const transcript = buildClassifierTranscript(
+		createFakeCtx([
+			userTurn("First brief"),
+			userTurn("You may delete the staging bucket"),
+			...Array.from({ length: 12 }, (_, index) => userTurn(filler(`f${index}`))),
+			userTurn("Do not delete the staging bucket after all"),
+			userTurn("Continue"),
+		]),
+		{ maxUserTokens: 1_500, maxToolTokens: 500 },
+	);
+
+	assert.match(transcript, /Do not delete the staging bucket after all/);
+	assert.doesNotMatch(transcript, /You may delete the staging bucket/);
+});
+
+test("delegated assignments get only the budget that human messages leave", () => {
+	const transcript = buildClassifierTranscript(
+		createFakeCtx([
+			userTurn("First brief"),
+			userTurn("Never push to main"),
+			...Array.from({ length: 6 }, (_, index) => userTurn(`task ${index} ${"x".repeat(3_900)}`, "agent")),
+			userTurn("Continue"),
+		]),
+		{ maxUserTokens: 3_000, maxToolTokens: 500 },
+	);
+
+	assert.match(transcript, /Never push to main/);
+	assert.match(transcript, /task 5 /);
+	assert.doesNotMatch(transcript, /task 0 /);
+});
+
 test("the latest human message keeps up to half the user budget instead of the ordinary entry cap", () => {
 	const feedback = `${"Feedback item. ".repeat(500)}MIDDLE_INSTRUCTION ${"More feedback. ".repeat(500)}`;
 	const entries = [
