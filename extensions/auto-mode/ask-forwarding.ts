@@ -122,26 +122,21 @@ export function findAskingAncestor(ctx: ExtensionContext): SessionRecord | undef
   return undefined;
 }
 
-/** Title of a `permissions.ask` dialog; `from` names the subagent it is shown for. */
-export function askDialogTitle(from?: string): string {
-  return from === undefined ? ASK_DIALOG_TITLE : `${ASK_DIALOG_TITLE} from ${from}`;
+/** Title of a dialog shown in an ancestor's UI on behalf of a subagent. */
+export function forwardedAskTitle(agentId: string | undefined): string {
+  return `${ASK_DIALOG_TITLE} from ${agentId ?? "a subagent"}`;
 }
 
-/** Why a `permissions.ask` dialog opens. */
-export function askReason(rule: string): string {
-  return `matches permissions.ask rule ${rule}. The classifier still reviews the call after you approve it.`;
-}
-
-export function askDialogMessage(tool: string, rule: string, details: string): string {
-  return `Tool: ${tool}\n${details}\n\nReason: ${askReason(rule)}`;
+export function askDialogMessage(rule: string, action: string): string {
+  return `Rule: ${rule}\n\nAction:\n${action}\n\nAllow this action to continue to auto-mode classification?`;
 }
 
 /** Dialog title when the classifier soft-denied an action and the user may approve it. */
 export const SOFT_DENY_DIALOG_TITLE = "Auto mode wants your approval";
 
-/** Title of a soft-deny dialog; `from` names the subagent it is shown for. */
-export function softDenyDialogTitle(from?: string): string {
-  return from === undefined ? SOFT_DENY_DIALOG_TITLE : `${SOFT_DENY_DIALOG_TITLE} for ${from}`;
+/** Title of a soft-deny dialog shown in an ancestor's UI on behalf of a subagent. */
+export function forwardedSoftDenyTitle(agentId: string | undefined): string {
+  return `${SOFT_DENY_DIALOG_TITLE} for ${agentId ?? "a subagent"}`;
 }
 
 /** Options of the soft-deny select dialog. A confirm fallback offers only allow once or deny. */
@@ -149,19 +144,9 @@ export const SOFT_DENY_ALLOW_ONCE = "Allow this time";
 export const SOFT_DENY_ALLOW_SESSION = "Allow for this session";
 export const SOFT_DENY_DENY = "Deny";
 
-/** The scope leads the dialog; the call and the classifier's reason follow as evidence. */
-export function softDenyDialogMessage(scope: string, tool: string, details: string, reason: string): string {
-  return `Allow auto mode to: ${sanitizeScope(scope)}?\n\nTool: ${tool}\n${details}\n\nReason: ${reason}`;
-}
-
-/**
- * Label of the approval prompt's session choice. A classifier that names no
- * scope (Jev) has the action itself as the scope, which the prompt already shows.
- */
-export function approveSessionLabel(approvalScope: string | undefined): string {
-  return approvalScope === undefined
-    ? "Approve this exact call for this session"
-    : `Approve for this session: ${sanitizeScope(approvalScope)}`;
+/** The scope leads the dialog; the tool, the concrete action, and the classifier's reason follow as evidence. */
+export function softDenyDialogMessage(scope: string, tool: string, action: string, reason: string): string {
+  return `Allow auto mode to: ${sanitizeScope(scope)}?\n\nAuto mode would block this action. The classifier found a soft-deny match, not a hard deny, and you can override it.\n\nTool: ${tool}\n\nAction:\n${action}\n\nClassifier reason: ${reason}`;
 }
 
 /** Classifier note for a `permissions.ask` match that no user was asked about. */

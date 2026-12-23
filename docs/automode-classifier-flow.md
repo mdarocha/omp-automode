@@ -534,22 +534,12 @@ If the model call throws, pi-automode blocks the action immediately. It uses a c
 A classifier `block` carries one of the tiers `hard_deny`, `soft_deny`, or `none`. When the tier is `soft_deny`, the decision has no `failure`, and `softDenyAction` is `ask` (the default), the classifier's `ask_user` field decides whether pi-automode asks the user before it blocks:
 
 - Without `ask_user: true`, nobody is asked. The call is blocked, and the block reason says the user was not asked. This covers an action that is unrelated to the user's request, contradicts it, or comes from injected or untrusted text.
-- With `ask_user: true`, a session with its own UI asks the user (see [Approval dialogs](#approval-dialogs)).
-- A session without a UI follows `headlessAsk`. With `parent`, the same dialog opens in the nearest ancestor session of the same process that has a UI. It names the asking agent, and it can outlast the asking call (see [Dialogs that outlast a subagent's call](#dialogs-that-outlast-a-subagents-call)). With `block` or `classifier`, nobody is asked and the call stays blocked, because the classifier has already given its verdict.
+- With `ask_user: true`, a session with its own UI shows a select dialog titled "Auto mode wants your approval". It leads with "Allow auto mode to: <approval_scope>?" and then names the tool, the action summary, and the classifier's reason. The options are "Allow this time", "Allow for this session", and "Deny". A UI without a select shows a confirm that allows once or denies.
+- A session without a UI follows `headlessAsk`. With `parent`, the same dialog opens in the nearest ancestor session of the same process that has a UI. Its title names the asking agent, and the dialog can outlast the asking call (see [Dialogs that outlast a subagent's call](#dialogs-that-outlast-a-subagents-call)). With `block` or `classifier`, nobody is asked and the call stays blocked, because the classifier has already given its verdict.
 - An approval runs the call. It is logged with kind `soft-deny-approved` and the reason `User approved soft-deny: <classifier reason>`. For a `bash` call, the tool commands it runs skip the classifier, as after a classifier allow.
 - A deny, a dismissed dialog, a timeout, an abort, an error from the ancestor's UI, or a missing ancestor blocks the call. A deny or timeout is logged as a `classifier` block, and its reason adds that the user declined or did not answer.
 
 The scope text is cleaned before it is shown: whitespace collapsed to single spaces, control, format, bidi, and tag characters removed, `<` and `>` replaced, and the result cut to 120 characters. Dialogs open one at a time, so parallel calls with the same scope share one answer when it is for the session.
-
-### Approval dialogs
-
-Soft denials and `permissions.ask` rules use the best dialog the UI offers:
-
-- OMP's approval panel (`ctx.ui.approve`), in Tern and in the terminal UI. It names the tool, the origin (auto mode, and the subagent when it asks for one), the classifier's reason or the matched rule, and the call's inputs. A `bash` call whose only inputs are `command`, `description`, and `timeout` is drawn as a shell command. With any other input, such as `cwd` or `env`, every input is listed. A long input is cut to its first line with a count of the rest, and "Details" shows it. The choices are "Approve", "Approve for this session: <approval_scope>" for a soft denial that can be remembered, and "Deny". Escape denies, and so does sending a message.
-- A select, where the UI has no approval panel (Pi, OMP's RPC hosts). A soft denial is titled "Auto mode wants your approval" and leads with "Allow auto mode to: <approval_scope>?". The options are "Allow this time", "Allow for this session", and "Deny".
-- A confirm that allows once or denies, for `permissions.ask` and for a UI without a select.
-
-Control and format characters in the call and in the reason are spelled out as `\u{…}`, so they cannot hide or reorder what the user reads. Any answer that was not on offer denies.
 
 ### Dialogs that outlast a subagent's call
 
@@ -558,22 +548,22 @@ OMP ends a `tool_call` handler after `extensionHandlers.toolCallTimeoutMs` and d
 1. Three seconds before the handler would time out, the call is refused and logged with kind `ask-pending`. This is not a denial and does not count as one. The refusal tells the subagent to repeat the call unchanged.
 2. The dialog stays open in the ancestor session until the user answers, its deadline passes, or the subagent's session ends.
 3. A repeat with the same tool, arguments, and working directory passes the permission rules and deterministic checks again. Then it waits on the open dialog, or takes the answer given in between. A soft denial is not classified again. An approved `permissions.ask` continues to the classifier as usual.
-4. An answer covers one call. An approval for the session is also remembered by scope, as below.
+4. An answer covers one call. "Allow for this session" and "Deny" are also remembered by scope, as below.
 
 ### Remembered answers
 
-An approval for the session, and a "Deny" picked in the select dialog, are remembered per session, keyed by the normalized scope: trimmed and whitespace-collapsed, with case kept because branch names, paths, hosts, and package names are case-sensitive. Only exact equality of the normalized text matches, never a prefix, a substring, a different case, or similarity.
+"Allow for this session" and "Deny" are remembered per session, keyed by the normalized scope: trimmed and whitespace-collapsed, with case kept because branch names, paths, hosts, and package names are case-sensitive. Only exact equality of the normalized text matches, never a prefix, a substring, a different case, or similarity.
 
 - A classifier soft denial with `ask_user: true` whose normalized scope equals an approved one is allowed without a dialog. The decision is logged with kind `soft-deny-remembered`. The classifier still runs once for the call.
 - A scope equal to a declined one is blocked without a dialog. The block reason says the user already declined that scope in this session.
-- A one-time approval, a dismissed dialog, a timeout, and an error store nothing. Neither does a denial in OMP's approval panel, which reports "Deny", Escape, and a message sent instead of an answer alike.
+- "Allow this time", a dismissed dialog, a timeout, and an error store nothing.
 - A `hard_deny`, a block with no tier, a classifier failure, an `ask_user` that is not true, `softDenyAction: "block"`, the deterministic hard-deny and path checks, and `permissions.deny` never consult or store answers. An approval never reaches past them.
 
 The answers are saved as `pi-automode-approvals` custom entries and restored on `session_start`. Only the latest entry counts, and an entry with a wrong shape, a scope that is not in normalized form, or a scope that is both approved and declined is ignored as a whole. Each list keeps at most 100 scopes and drops the oldest first. Another session, including a new session in the same process, starts empty. A subagent that is asked through its parent stores the answer in its own session. `/automode forget-approvals` clears the answers of the current session.
 
 The approved scopes are also given to the classifier as `<auto-mode-dialog-answers>` (see [User messages](#user-messages)), so it can allow a clearly covered action and return no soft denial. The declined scopes appear there only as declined.
 
-The standalone Jev classifier and OMP's Jev judge chain return no scope. A Jev soft denial asks with `ask_user` treated as true and the concrete action summary as the scope, and the answer is remembered by that summary. A summary that `safeJson` shortened cannot be remembered, so its dialog offers no approval for the session. The hybrid judge only approves, so it never asks. It sees the same answers block as the other classifiers.
+The standalone Jev classifier and OMP's Jev judge chain return no scope. A Jev soft denial asks with `ask_user` treated as true and the concrete action summary as the scope, and the answer is remembered by that summary. A summary that `safeJson` shortened cannot be remembered, so its dialog offers only "Allow this time" and "Deny". The hybrid judge only approves, so it never asks. It sees the same answers block as the other classifiers.
 
 A `hard_deny`, a block with tier `none`, a classifier failure (kind `classifier-unavailable`), the deterministic hard-deny and path checks, and `permissions.deny` never ask. No setting approves a soft denial automatically, and the classifier is not given a tool that can ask. The extension asks through the host UI itself.
 
