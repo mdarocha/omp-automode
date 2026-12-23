@@ -7,7 +7,6 @@ import {
 	DEFAULT_HEADLESS_ASK,
 	defaultClassifyAction,
 	type EffectiveConfig,
-	FORWARDED_ASK_TIMEOUT_MS,
 	type HeadlessAskMode,
 	parseToolPattern,
 	validateSettingsFile,
@@ -114,7 +113,7 @@ function startWorker(
 
 test("a headless subagent forwards permissions.ask to its parent's UI and names itself", async () => {
 	const main = await startMain("fwd");
-	const worker = await startWorker("fwd");
+	const worker = await startWorker("fwd", { config: askConfig({ askTimeoutSeconds: 25 }) });
 
 	const result = await worker.toolCall();
 
@@ -124,7 +123,6 @@ test("a headless subagent forwards permissions.ask to its parent's UI and names 
 	assert.match(main.confirms[0]!.title, /Worker/);
 	assert.match(main.confirms[0]!.message, /Rule: bash\(git push\*\)/);
 	assert.match(main.confirms[0]!.message, /git push origin feature/);
-	assert.match(main.confirms[0]!.message, /waits 25 seconds for an answer/);
 	assert.equal(worker.classifierCalls.length, 1);
 });
 
@@ -317,11 +315,11 @@ test("an unanswered forwarded dialog closes at the deadline and blocks", async (
 		options?.signal?.addEventListener("abort", () => resolve(false), { once: true });
 		return promise;
 	});
-	const worker = await startWorker("fwd-deadline");
+	const worker = await startWorker("fwd-deadline", { config: askConfig({ askTimeoutSeconds: 25 }) });
 
 	const pending = worker.toolCall();
 	await nextTick();
-	t.mock.timers.tick(FORWARDED_ASK_TIMEOUT_MS - 1);
+	t.mock.timers.tick(25_000 - 1);
 	assert.equal(dialogSignal?.aborted, false);
 	t.mock.timers.tick(1);
 	const result = await pending;

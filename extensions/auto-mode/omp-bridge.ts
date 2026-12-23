@@ -24,6 +24,7 @@ import {
   resolveRetryFallbackChainKey,
 } from "@oh-my-pi/pi-coding-agent/session/retry-fallback-chains";
 import { mergeRoleChain, modelChains } from "./fallback-chains.ts";
+import { notifyTerminal } from "./omp-notify.ts";
 import { createWireJudge, decodeJudgment } from "./judge-wire.ts";
 import { JUDGE_ROLE, withCalibratedJudge } from "./strategy.ts";
 import type { OmpBridge } from "./omp.ts";
@@ -34,6 +35,8 @@ const JUDGE_PURPOSE = "automode";
 const TOOL_CALL_TIMEOUT_SETTING = "extensionHandlers.toolCallTimeoutMs";
 /** OMP's default handler timeout, which it also uses for an invalid setting value. */
 const OMP_TOOL_CALL_TIMEOUT_MS = 30_000;
+const ASK_TIMEOUT_SETTING = "ask.timeout";
+const ASK_NOTIFY_SETTING = "ask.notify";
 
 /**
  * Models that the user's `retry.fallbackChains` add behind `anchor`, in OMP's
@@ -102,6 +105,25 @@ export const ompBridge: OmpBridge = {
     return typeof value === "number" && Number.isFinite(value) && value > 0
       ? value
       : OMP_TOOL_CALL_TIMEOUT_MS;
+  },
+
+  askTimeoutSeconds() {
+    const value = lookup(ASK_TIMEOUT_SETTING)?.get(settings);
+    return typeof value === "number" && Number.isFinite(value) && value > 0
+      ? value
+      : 0;
+  },
+
+  notifyAsk(body) {
+    if (lookup(ASK_NOTIFY_SETTING)?.get(settings) === "off") return;
+    // The fields of OMP's own `ask` notification.
+    void notifyTerminal({
+      title: "omp",
+      body,
+      type: "ask",
+      urgency: "normal",
+      actions: "focus",
+    });
   },
 
   async judge(request) {

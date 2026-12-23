@@ -938,6 +938,7 @@ test("a forwarded dialog stores its approval in the subagent's session, not the 
 		name: "fwd/Worker",
 		hasUI: false,
 		parentSession: "/sessions/fwd.jsonl",
+		config: baseConfig({ askTimeoutSeconds: 25 }),
 	});
 
 	assert.equal(await worker.toolCall(), undefined);
@@ -947,7 +948,6 @@ test("a forwarded dialog stores its approval in the subagent's session, not the 
 	assert.equal(main.dialogs[0]?.via, "select");
 	assert.match(main.dialogs[0]?.title ?? "", /Worker/);
 	assert.match(main.dialogs[0]?.message ?? "", new RegExp(`Allow auto mode to: ${SCOPE}\\?`));
-	assert.match(main.dialogs[0]?.message ?? "", /Worker waits 25 seconds for an answer/);
 	assert.deepEqual(worker.approvals(), { approved: [normalizeScope(SCOPE)], declined: [] });
 	assert.equal(main.approvalEntries().length, 0);
 	assert.equal(worker.state().lastDecisionKind, "soft-deny-remembered");

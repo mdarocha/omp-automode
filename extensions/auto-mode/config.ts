@@ -31,6 +31,7 @@ import {
   DEFAULT_SOFT_DENY,
   DEFAULT_SOFT_DENY_ACTION,
   HEADLESS_ASK_MODES,
+  MAX_ASK_TIMEOUT_SECONDS,
   MAX_CLASSIFIER_TIMEOUT_MS,
   piGlobalSettingsPaths,
   piLegacyGlobalSettingsPath,
@@ -354,6 +355,7 @@ export function validateSettingsFile(
         "fastClassifierMaxTokens",
         "allowInsideWorkingDirectory",
         "headlessAsk",
+        "askTimeoutSeconds",
         "agentHub",
         "softDenyAction",
         "deniedPaths",
@@ -459,6 +461,14 @@ export function validateSettingsFile(
       ) {
         diagnostics.push(
           `${source}: autoMode.headlessAsk must be one of ${HEADLESS_ASK_MODES.join(", ")}`,
+        );
+      }
+      if (
+        hasOwn(autoMode, "askTimeoutSeconds") &&
+        !validAskTimeoutSeconds(autoMode.askTimeoutSeconds)
+      ) {
+        diagnostics.push(
+          `${source}: autoMode.askTimeoutSeconds must be an integer from 0 through ${MAX_ASK_TIMEOUT_SECONDS}`,
         );
       }
       if (
@@ -777,6 +787,12 @@ function validClassifierTimeout(value: unknown): value is number {
     Number(value) <= MAX_CLASSIFIER_TIMEOUT_MS;
 }
 
+function validAskTimeoutSeconds(value: unknown): value is number {
+  return Number.isInteger(value) &&
+    Number(value) >= 0 &&
+    Number(value) <= MAX_ASK_TIMEOUT_SECONDS;
+}
+
 function applyAutoModeScalars(
   base: EffectiveConfig,
   settings: AutoModeSettings | undefined,
@@ -809,6 +825,9 @@ function applyAutoModeScalars(
     headlessAsk: isHeadlessAskMode(settings.headlessAsk)
       ? settings.headlessAsk
       : base.headlessAsk,
+    ...(validAskTimeoutSeconds(settings.askTimeoutSeconds)
+      ? { askTimeoutSeconds: settings.askTimeoutSeconds }
+      : {}),
     agentHub: typeof settings.agentHub === "boolean"
       ? settings.agentHub
       : base.agentHub,
