@@ -33,13 +33,13 @@ import {
 } from "./approvals.ts";
 import {
   agentIdOf,
-  ASK_DIALOG_TITLE,
+  approveSessionLabel,
   askDialogMessage,
+  askDialogTitle,
   askDeadlineMs,
+  askReason,
   type AskTimeout,
   findAskingAncestor,
-  forwardedAskTitle,
-  forwardedSoftDenyTitle,
   headlessAskNote,
   registerAskSession,
   releaseAskSession,
@@ -47,14 +47,20 @@ import {
   SOFT_DENY_ALLOW_ONCE,
   SOFT_DENY_ALLOW_SESSION,
   SOFT_DENY_DENY,
-  SOFT_DENY_DIALOG_TITLE,
   softDenyDialogMessage,
+  softDenyDialogTitle,
   timedOutPhrase,
 } from "./ask-forwarding.ts";
 import {
   classifierCooldowns,
   HOST_TIMEOUT_RESERVE_MS,
 } from "./classifier-fallback.ts";
+import {
+  actionDetails,
+  type ApprovalAnswer,
+  type ApprovalPrompt,
+  approvalPrompt,
+} from "./approval-prompt.ts";
 import { type HeldCall, HeldCalls } from "./held-calls.ts";
 import {
   analyzeBash,
@@ -292,8 +298,21 @@ type LogCtx = {
 /** One option of a select dialog, and whether picking it approves the action. */
 type AskChoice = { label: string; approves: boolean };
 
-/** `choices` make a select dialog; without them, or where the UI has no select, a confirm. */
-type AskDialog = { title: string; message: string; choices?: readonly AskChoice[] };
+/**
+ * `prompt` goes to OMP's approval panel. Where the UI has none, `choices` make
+ * a select dialog; without them, or where the UI has no select, a confirm.
+ */
+type AskDialog = {
+  prompt: ApprovalPrompt;
+  title: string;
+  message: string;
+  choices?: readonly AskChoice[];
+};
+
+/** OMP's approval panel, which Pi and OMP's RPC hosts lack. */
+type ApprovalUi = {
+  approve?: (prompt: ApprovalPrompt, options: DialogOptions) => Promise<ApprovalAnswer>;
+};
 
 const SOFT_DENY_CHOICES: readonly AskChoice[] = [
   { label: SOFT_DENY_ALLOW_ONCE, approves: true },
@@ -334,16 +353,31 @@ type DialogOptions = {
 };
 
 /**
- * Show `dialog` in `ui`: a select when the dialog has choices and the UI offers one, else a confirm. An unlisted answer declines.
- * With a `timeout` it opens on the declining choice, so a UI that picks the
- * highlighted option at the deadline without saying so cannot approve.
+ * Show `dialog` in `ui`: OMP's approval panel, else a select when the dialog
+ * has choices and the UI offers one, else a confirm. An unlisted answer
+ * declines. With a `timeout` a select or confirm opens on the declining
+ * choice, so a UI that picks the highlighted option at the deadline without
+ * saying so cannot approve.
  */
 async function showDialog(
   ui: ExtensionContext["ui"],
   dialog: AskDialog,
   options: DialogOptions,
 ): Promise<{ approved: boolean; choice?: string }> {
-  const { choices } = dialog;
+  const { prompt, choices } = dialog;
+  const { approve } = ui as ApprovalUi;
+  if (approve) {
+    const answer = await approve.call(ui, prompt, options);
+    if (answer === "once") {
+      return { approved: true, choice: SOFT_DENY_ALLOW_ONCE };
+    }
+    if (answer === "session" && prompt.session !== undefined) {
+      return { approved: true, choice: SOFT_DENY_ALLOW_SESSION };
+    }
+    // No choice, so nothing remembers it: "deny" also stands for a dismissal
+    // and for a message the user sent instead of answering.
+    return { approved: false };
+  }
   if (choices && typeof ui.select === "function") {
     const declining = choices.findIndex(({ approves }) => !approves);
     const picked = await ui.select(
@@ -925,21 +959,20 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
     /**
      * Ask the user: this session's own UI when it has one. Otherwise, with
      * `headlessAsk: "parent"`, the nearest ancestor session that has one,
-     * under the title that `forwardedTitle` gives. The dialog ends after
+     * and `dialogFor` gets the name of the asking agent. The dialog ends after
      * `askTimeoutSeconds`, else OMP's `ask.timeout`, and notifies the terminal
      * as OMP's `ask` tool does. A failed or unanswered ask never approves.
      */
     async function askUser(
       ctx: ExtensionContext,
       cfg: EffectiveConfig,
-      dialog: AskDialog,
-      forwardedTitle: (agentId: string | undefined) => string,
+      dialogFor: (from?: string) => AskDialog,
     ): Promise<UserAnswer> {
       const bridge = await loadOmpBridge();
       const timeoutMs = askDeadlineMs(cfg.askTimeoutSeconds, bridge?.askTimeoutSeconds());
       if (ctx.hasUI) {
         bridge?.notifyAsk("Auto mode is waiting for your approval");
-        return await askInUi(ctx.ui, dialog, ctx.signal, timeoutMs, false);
+        return await askInUi(ctx.ui, dialogFor(), ctx.signal, timeoutMs, false);
       }
       const ancestor = cfg.headlessAsk === "parent"
         ? findAskingAncestor(ctx)
@@ -954,7 +987,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
         bridge?.notifyAsk(`${agentId ?? "A subagent"} is waiting for your approval`);
         return await askInUi(
           ancestor.ui,
-          { ...dialog, title: forwardedTitle(agentId) },
+          dialogFor(agentId ?? "a subagent"),
           ctx.signal ? AbortSignal.any([ctx.signal, closing.signal]) : closing.signal,
           timeoutMs,
           true,
@@ -1267,11 +1300,16 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
             askUser(
               ctx,
               cfg,
-              {
-                title: ASK_DIALOG_TITLE,
-                message: askDialogMessage(pattern.raw, summary),
-              },
-              forwardedAskTitle,
+              (from) => ({
+                prompt: approvalPrompt({
+                  toolName: event.toolName,
+                  input,
+                  reason: askReason(pattern.raw),
+                  from,
+                }),
+                title: askDialogTitle(from),
+                message: askDialogMessage(event.toolName, pattern.raw, actionDetails(input)),
+              }),
             ),
           await answerTimeLeft(ctx, startedAt),
         );
@@ -1714,19 +1752,27 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
             const answer = await askUser(
               ctx,
               cfg,
-              {
-                title: SOFT_DENY_DIALOG_TITLE,
+              (from) => ({
+                prompt: approvalPrompt({
+                  toolName: event.toolName,
+                  input,
+                  reason: decision.reason,
+                  from,
+                  session: rememberable
+                    ? approveSessionLabel(decision.approvalScope)
+                    : undefined,
+                }),
+                title: softDenyDialogTitle(from),
                 message: softDenyDialogMessage(
                   scope,
                   event.toolName,
-                  summary,
+                  actionDetails(input),
                   decision.reason,
                 ),
                 choices: rememberable
                   ? SOFT_DENY_CHOICES
                   : SOFT_DENY_CHOICES_UNREMEMBERED,
-              },
-              forwardedSoftDenyTitle,
+              }),
             );
             // Stored before the next queued dialog runs, so it can reuse the answer.
             if (rememberable) {
